@@ -61,7 +61,7 @@ Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wor
 
 1. **Learn what "not found" looks like.** Before the scan, it sends random words shaped like yours (same extension, trailing slash and length) and keeps what comes back.
 2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, so a page that says "no such file 'xyz' at 14:03:22" still matches.
-3. **Ask twice.** Every hit is requested again, next to a random word of the same shape. A reply that changes between the two is never reported as found.
+3. **Ask again, and once more later.** Every hit is requested again, next to a random word of the same shape, and a third time after its batch has passed the check in step 4. A reply that changes between the requests is never reported as found.
 4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch.
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
 
@@ -83,14 +83,14 @@ I wrote a test server with ten situations where content-discovery tools go wrong
 | block page (200) mid-scan | 5/5 | 0/5 (up to 6 false hits) | 0/5 (up to 10 false hits) | 0/5 (up to 10 false hits) |
 | folder redirect, no recursion | 5/5 | 5/5 | 5/5 | 5/5 |
 
-Speed run, 5,002 words against a plain site (median of 5): fuzztally 1.9 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s.
+Speed run, 5,002 words against a plain site (median of 5): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s.
 
 What this does and does not show:
 
 - The server is mine, built around the situations fuzztally was designed for. It shows that the design works and where other tools differ on those situations. It does not show how often they happen on real sites.
 - ffuf with `-ac` does as well as fuzztally on the first four situations and on the wildcard folder. The ffuf issue about line counts (#387) did not reproduce on 2.3.0 with `-ac`. Without `-ac` ffuf reported every word on the soft-404 and wildcard sites.
 - The differences are in the situations that change *during* a scan. When connections were dropped, ffuf printed an error count and feroxbuster put one in its JSON statistics, but neither retried, so the real page was missing. On the 429 window (feroxbuster) and the block page (all three) the answers were wrong and the tools gave no sign of it.
-- fuzztally sends more requests, because it learns the not-found pages and asks twice about hits. On the 37-word runs it sent 46 requests, against 37 for ffuf, 43 for ffuf -ac and 47 for feroxbuster. When connections drop and it retries, the gap is larger: 142 against 74 for ffuf -ac.
+- fuzztally sends more requests, because it learns the not-found pages and checks each hit more than once. On the 37-word runs it sent 47 requests, against 37 for ffuf, 43 for ffuf -ac and 47 for feroxbuster. When connections drop and it retries, the gap is larger: 143 against 74 for ffuf -ac.
 - A tool run against a real, remote server will be limited by the network, not by any of them.
 
 Run it yourself: `cargo build --release --example ground_truth && cargo build --release`, then `python benchmarks/run.py --ffuf PATH --ferox PATH`. Results are in `benchmarks/RESULTS.md`.

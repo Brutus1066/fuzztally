@@ -166,12 +166,16 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--only", help="run only scenarios whose folder contains this text")
+    ap.add_argument("--tools", help="run only these tools (comma separated, e.g. fuzztally) and keep the saved results of the others")
     args = ap.parse_args()
     results = []
+    wanted = [t.strip() for t in args.tools.split(",")] if args.tools else None
     for sc in SCENARIOS:
         if args.only and args.only not in sc[1]:
             continue
         for tool in tools(args):
+            if wanted and tool[0] not in wanted:
+                continue
             runs = []
             for i in range(args.runs):
                 with tempfile.TemporaryDirectory() as d:
@@ -181,7 +185,14 @@ def main():
                     "TIMEOUT" if r.get("timeout") else r.get("error") or
                     f"{'exact' if r['exact'] else 'WRONG'} missed={r['missed']} extra={len(r['extra'])} req={r['requests']} {r['seconds']:.1f}s"), flush=True)
             results.append({"scenario": sc[0], "folder": sc[1], "tool": tool[0], "runs": runs})
-    json.dump(results, open(os.path.join(HERE, "results.json"), "w", encoding="utf-8"), indent=1)
+    path = os.path.join(HERE, "results.json")
+    if wanted:
+        # keep the saved results of the tools that were not run, in the original order
+        new = {(r["scenario"], r["tool"]): r for r in results}
+        kept = json.load(open(path, encoding="utf-8"))
+        results = [new.pop((r["scenario"], r["tool"]), r) for r in kept]
+        results += list(new.values())
+    json.dump(results, open(path, "w", encoding="utf-8"), indent=1)
     write_md(results, args.runs)
 
 
