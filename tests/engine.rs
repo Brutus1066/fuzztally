@@ -308,3 +308,21 @@ fn a_word_that_stays_unsettled_is_never_dropped_silently() {
     let accounted = t.found + t.not_found + r.pending().len();
     assert_eq!(accounted, t.words, "every word is answered or pending");
 }
+
+#[test]
+fn block_window_over_a_words_first_and_second_request_is_not_reported_as_found() {
+    // Regression for a false positive seen on CI: with one request in flight the order of
+    // requests is fixed (3 calibration probes, then one per word). A two-request window
+    // starting at request 13 covers a word's first request and its confirmation, but not
+    // the random control probe. Both agree on "Access denied", so only a later check can
+    // tell it from a real page. Before the fix this reported /block/<word> in roughly one
+    // run in fifteen.
+    for run in 0..30 {
+        let s = Server::start(Config { block_after: 13, block_for: 2, ..Config::default() });
+        let opts = Options { concurrency: 1, ..Options::default() };
+        let (r, _d) = scan_with(&s, "/block/", DECOYS, &["hit"], opts);
+        assert_eq!(found_paths(&r), vec!["/block/hit".to_string()], "run {run}");
+        let t = r.tally();
+        assert_eq!((t.unstable, t.unanswered), (0, 0), "run {run}");
+    }
+}

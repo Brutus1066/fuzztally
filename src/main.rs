@@ -56,7 +56,7 @@ fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool) {
             line.push_str(&format!("  \"{t}\""));
         }
         if !h.confirmed {
-            line.push_str("  (seen once: the second request failed)");
+            line.push_str("  (not fully confirmed: a confirming request failed)");
         }
         println!("{line}");
     }

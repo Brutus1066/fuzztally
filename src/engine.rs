@@ -580,6 +580,45 @@ impl Engine {
         self.clusters.lock().unwrap().find(fp)
     }
 
+    /// Asks once more for every hit of a finished batch. A hit stays only if the new
+    /// reply is the same page; if it is a known not-found page the word is not found; if
+    /// it differs, the word becomes unstable and is retried later. If the request
+    /// itself fails, the hit stays but is marked as not fully confirmed.
+    async fn reverify_hits(&self, results: &mut [WordResult]) {
+        let jobs: Vec<(usize, Request, Vec<String>)> = results
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r.outcome, Outcome::Found(_)) && r.fingerprint.is_some())
+            .map(|(i, r)| (i, r.request.clone(), r.words.clone()))
+            .collect();
+        let checks: Vec<(usize, Option<Fingerprint>)> = stream::iter(jobs)
+            .map(|(i, req, words)| async move {
+                let strip = strip_list(&req, &words);
+                let fp = self.fetch_retry(&req).await.ok().map(|r| Fingerprint::of(&r, &refs(&strip)));
+                (i, fp)
+            })
+            .buffer_unordered(self.opts.concurrency.max(1))
+            .collect()
+            .await;
+        for (i, later) in checks {
+            let Some(first) = results[i].fingerprint.clone() else { continue };
+            match later {
+                None => {
+                    if let Outcome::Found(h) = &mut results[i].outcome {
+                        h.confirmed = false;
+                    }
+                }
+                Some(fp) => {
+                    if let Some(cluster) = self.find(&fp) {
+                        results[i].outcome = Outcome::NotFound { cluster };
+                    } else if fp.status != first.status || distance(first.simhash, fp.simhash) > STABLE_DISTANCE {
+                        results[i].outcome = Outcome::Unstable;
+                    }
+                }
+            }
+        }
+    }
+
     fn result(&self, index: usize, outcome: Outcome) -> WordResult {
         let words = self.words_of(&self.plan.combos.get(index));
         WordResult { index, request: self.build(&words), words, outcome, retried: false, fingerprint: None }
@@ -688,7 +727,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
         let mut attempt = 0;
         loop {
             let first_new = engine.clusters.lock().unwrap().list.len();
-            let results = run_words(engine, batch).await?;
+            let mut results = run_words(engine, batch).await?;
             if engine.stopped() {
                 out.extend(results);
                 break;
@@ -709,6 +748,9 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
             }
             let retired = engine.verify_new_clusters(first_new).await;
             if !drifted && retired.is_empty() {
+                // Two requests that both landed inside a block window agree with each
+                // other, so every hit is asked once more now that the target looks normal.
+                engine.reverify_hits(&mut results).await;
                 out.extend(results);
                 break;
             }

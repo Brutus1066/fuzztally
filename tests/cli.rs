@@ -1,4 +1,8 @@
 use std::process::Command;
+
+// declared here, at the top of the test crate, so the path is the same on every system
+#[path = "support/mod.rs"]
+mod support;
 use tempfile::tempdir;
 
 fn run(args: &[&str]) -> (i32, String, String) {
@@ -131,8 +135,7 @@ fn unanswered_words_go_to_a_resume_file() {
 
 mod live {
     use super::*;
-    #[path = "../support/mod.rs"]
-    mod support;
+    use crate::support;
 
     fn words(d: &std::path::Path) -> String {
         write(d, "w.txt", "docs\nguide\nalpha\nbravo\ncharlie\ndelta\n")
