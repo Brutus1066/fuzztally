@@ -1,5 +1,7 @@
 # fuzztally
 
+[![RepoShine 100/100](https://img.shields.io/badge/RepoShine-100%2F100-0b6e7a)](https://kindware.dev/reposhine/?repo=Brutus1066/fuzztally)
+
 A web content-discovery fuzzer in Rust. You put a marker word anywhere in a request, it tries every word in your wordlists, and it tells you what happened to **every** word: found, not found, or still unfinished. Nothing is dropped without a message.
 
 Use it only on sites you own or are allowed to test. It has no way around firewalls, rate limits or logins, and it slows down when a site pushes back.
