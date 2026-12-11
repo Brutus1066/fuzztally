@@ -4,15 +4,9 @@ A web content-discovery fuzzer in Rust. You put a marker word anywhere in a requ
 
 Use it only on sites you own or are allowed to test. It has no way around firewalls, rate limits or logins, and it slows down when a site pushes back.
 
-A real run (against the local test server used for the benchmarks below):
+![fuzztally finding the one real page on a site that answers 200 to everything, then scanning inside a folder it found](docs/screenshot.png)
 
-```
-$ fuzztally -u http://127.0.0.1:56128/soft/TALLY -w common.txt
-200  /soft/admin      48 B  "Admin login"
-12 words: 1 found, 11 not found (1 kind), 0 unanswered  (18 requests, 0.1 s)
-```
-
-The server answers every unknown path with a 200 "not found" page that carries a timestamp and repeats the word. fuzztally learns that page and reports only the real one.
+Real output from two runs against the local test server used for the benchmarks below, rendered as an image. The first site answers every unknown path with a 200 "not found" page that carries a timestamp and repeats the word; fuzztally learns that page and reports only the real one. The second shows `--recursion`: it found `/rec/docs`, then scanned inside it.
 
 ## Install
 
@@ -22,7 +16,7 @@ cargo install fuzztally
 
 or download a binary for Windows, Linux or macOS from the GitHub releases page.
 
-## Use
+## Usage
 
 The marker word is `TALLY`. Put it where the word should go: the URL, the method, a header or the body.
 
