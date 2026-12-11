@@ -1,0 +1,218 @@
+//! Result files: JSON, CSV or Markdown.
+
+use serde_json::json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Format {
+    Json,
+    Csv,
+    Md,
+}
+
+impl Format {
+    /// The format a file name asks for, if its extension is one of ours.
+    pub fn from_path(path: &str) -> Option<Format> {
+        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "json" => Some(Format::Json),
+            "csv" => Some(Format::Csv),
+            "md" | "markdown" => Some(Format::Md),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub method: String,
+    pub url: String,
+    pub status: u16,
+    pub size: usize,
+    pub words: usize,
+    pub lines: usize,
+    pub content_type: String,
+    pub title: Option<String>,
+    pub redirect: Option<String>,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub target: String,
+    pub words: usize,
+    pub found: usize,
+    pub shown: usize,
+    pub hidden_by_filters: usize,
+    pub not_found: usize,
+    pub unstable: usize,
+    pub unanswered: usize,
+    pub not_tried: usize,
+    pub requests: u64,
+    pub folders: usize,
+    pub stopped: Option<String>,
+}
+
+pub fn render(format: Format, summary: &Summary, records: &[Record]) -> String {
+    match format {
+        Format::Json => json_doc(summary, records),
+        Format::Csv => csv(records),
+        Format::Md => markdown(summary, records),
+    }
+}
+
+fn json_doc(s: &Summary, records: &[Record]) -> String {
+    let results: Vec<_> = records
+        .iter()
+        .map(|r| {
+            json!({
+                "method": r.method,
+                "url": r.url,
+                "status": r.status,
+                "size": r.size,
+                "words": r.words,
+                "lines": r.lines,
+                "content_type": r.content_type,
+                "title": r.title,
+                "redirect": r.redirect,
+                "confirmed": r.confirmed,
+            })
+        })
+        .collect();
+    let doc = json!({
+        "tool": concat!("fuzztally ", env!("CARGO_PKG_VERSION")),
+        "target": s.target,
+        "summary": {
+            "words": s.words,
+            "found": s.found,
+            "shown": s.shown,
+            "hidden_by_filters": s.hidden_by_filters,
+            "not_found": s.not_found,
+            "unstable": s.unstable,
+            "unanswered": s.unanswered,
+            "not_tried": s.not_tried,
+            "requests": s.requests,
+            "folders": s.folders,
+            "stopped": s.stopped,
+        },
+        "results": results,
+    });
+    let mut out = serde_json::to_string_pretty(&doc).expect("a json value always serialises");
+    out.push('\n');
+    out
+}
+
+/// A cell that starts with = + - @ or a control character is read as a formula by
+/// spreadsheets. Titles and redirects come from the target, so they get a leading quote.
+fn defuse(cell: &str) -> String {
+    if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{cell}") } else { cell.to_string() }
+}
+
+fn csv_cell(cell: &str) -> String {
+    if cell.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", cell.replace('"', "\"\""))
+    } else {
+        cell.to_string()
+    }
+}
+
+fn csv(records: &[Record]) -> String {
+    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed\r\n");
+    for r in records {
+        let cells = [
+            r.status.to_string(),
+            r.method.clone(),
+            defuse(&r.url),
+            r.size.to_string(),
+            r.words.to_string(),
+            r.lines.to_string(),
+            r.content_type.clone(),
+            defuse(r.title.as_deref().unwrap_or("")),
+            defuse(r.redirect.as_deref().unwrap_or("")),
+            r.confirmed.to_string(),
+        ];
+        out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+fn markdown(s: &Summary, records: &[Record]) -> String {
+    let mut out = format!("# fuzztally: {}\n\n", md_cell(&s.target));
+    out.push_str(&format!(
+        "{} words: {} found ({} shown), {} not found, {} unstable, {} unanswered, {} not tried. {} requests.\n\n",
+        s.words, s.found, s.shown, s.not_found, s.unstable, s.unanswered, s.not_tried, s.requests
+    ));
+    if let Some(why) = &s.stopped {
+        out.push_str(&format!("Stopped: {}\n\n", md_cell(why)));
+    }
+    out.push_str("| Status | URL | Size | Title | Redirect |\n|---|---|---|---|---|\n");
+    for r in records {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            r.status,
+            md_cell(&r.url),
+            r.size,
+            md_cell(r.title.as_deref().unwrap_or("")),
+            md_cell(r.redirect.as_deref().unwrap_or(""))
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(title: &str) -> Record {
+        Record {
+            method: "GET".into(),
+            url: "https://s.test/admin".into(),
+            status: 200,
+            size: 1234,
+            words: 10,
+            lines: 3,
+            content_type: "text/html".into(),
+            title: Some(title.into()),
+            redirect: None,
+            confirmed: true,
+        }
+    }
+
+    #[test]
+    fn format_from_extension() {
+        assert_eq!(Format::from_path("out.JSON"), Some(Format::Json));
+        assert_eq!(Format::from_path("a/b.csv"), Some(Format::Csv));
+        assert_eq!(Format::from_path("r.md"), Some(Format::Md));
+        assert_eq!(Format::from_path("r.txt"), None);
+        assert_eq!(Format::from_path("noext"), None);
+    }
+
+    #[test]
+    fn json_is_valid_and_complete() {
+        let s = Summary { target: "https://s.test/TALLY".into(), words: 5, found: 1, shown: 1, ..Summary::default() };
+        let text = render(Format::Json, &s, &[rec("Admin \"login\"")]);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["summary"]["words"], 5);
+        assert_eq!(v["results"][0]["title"], "Admin \"login\"");
+        assert_eq!(v["results"][0]["redirect"], serde_json::Value::Null);
+        assert!(v["summary"]["stopped"].is_null());
+    }
+
+    #[test]
+    fn csv_quotes_and_defuses_formulas() {
+        let text = render(Format::Csv, &Summary::default(), &[rec("=HYPERLINK(\"http://evil\")"), rec("a, b")]);
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert!(lines[0].starts_with("status,method,url"));
+        assert!(lines[1].contains("\"'=HYPERLINK(\"\"http://evil\"\")\""), "{}", lines[1]);
+        assert!(lines[2].contains("\"a, b\""), "{}", lines[2]);
+    }
+
+    #[test]
+    fn markdown_escapes_pipes_and_newlines() {
+        let text = render(Format::Md, &Summary::default(), &[rec("a|b\nc")]);
+        assert!(text.contains("a\\|b c"), "{text}");
+    }
+}

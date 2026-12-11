@@ -1,0 +1,891 @@
+//! The scan engine. It learns what "not found" looks like, sends every word, and gives
+//! every word an outcome: nothing is dropped.
+//!
+//! - Calibration: random probes for each word shape, learned before the scan starts.
+//! - Matching: a word is "not found" only if its whole fingerprint matches a cluster.
+//! - Confirmation: a hit is asked for again, next to a random word of the same shape.
+//! - Batches and drift: after each batch a random probe must still match a trusted
+//!   cluster. If not, the target changed (a block or rate-limit page): wait until it is
+//!   back, then do the batch again. Clusters learned during a batch are checked once more
+//!   and retired if random words no longer produce them, so a passing block page never
+//!   hides a real hit.
+//! - Retries: words without a usable answer are tried again at the end, with backoff.
+//! - Politeness: 429 and 503 slow everything down and honour Retry-After; if the site
+//!   keeps refusing, the scan stops and says so.
+
+use crate::cluster::Clusters;
+use crate::fingerprint::{Fingerprint, Response, distance};
+use crate::prepare::Plan;
+use crate::request::Request;
+use futures_util::StreamExt;
+use futures_util::stream;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::OnceCell;
+
+/// Lists with at most this many words (extensions, methods) keep their real word in
+/// calibration probes; longer lists are replaced by random words too.
+const SMALL_LIST: usize = 16;
+/// Calibration probe lengths, so length-dependent not-found pages are learned.
+const PROBE_LENGTHS: [usize; 3] = [8, 14, 24];
+/// A hit asked for twice must answer this close both times, or it is unstable.
+const STABLE_DISTANCE: u32 = 12;
+/// How many times a batch is done again because the target changed under it.
+const BATCH_ATTEMPTS: u32 = 3;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub concurrency: usize,
+    pub timeout: Duration,
+    /// Bodies are read up to this many bytes.
+    pub max_body: usize,
+    /// Rounds of retries for unanswered words, and extra tries for probes.
+    pub retries: u32,
+    /// Words per batch between drift checks. 0 picks max(1000, 50 x concurrency).
+    pub batch: usize,
+    /// Stop after this many refusals (429/503) in a row.
+    pub max_refused: u32,
+    /// How long to wait for a changed target to come back before stopping.
+    pub recovery_wait: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            concurrency: 20,
+            timeout: Duration::from_secs(10),
+            max_body: 1 << 20,
+            retries: 3,
+            batch: 0,
+            max_refused: 50,
+            recovery_wait: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub status: u16,
+    pub raw_len: usize,
+    pub content_type: String,
+    pub title: Option<String>,
+    pub redirect: Option<String>,
+    /// Words and lines of the raw body, for filters and output.
+    pub words: usize,
+    pub lines: usize,
+    /// The first 64 KB of the body, for `body ~ "..."` filters.
+    pub body: String,
+    /// False when the second request for this word failed, so it was seen only once.
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Found(Hit),
+    /// Matched a learned kind of not-found page (cluster id).
+    NotFound { cluster: usize },
+    /// Asked twice, answered differently: never reported as found.
+    Unstable,
+    /// No usable answer. The reason is kept.
+    Unanswered(String),
+    /// The scan stopped before this word was sent.
+    NotTried,
+}
+
+#[derive(Debug, Clone)]
+pub struct WordResult {
+    pub index: usize,
+    pub words: Vec<String>,
+    pub request: Request,
+    pub outcome: Outcome,
+    /// Answered only after an end-of-scan retry round.
+    pub retried: bool,
+    fingerprint: Option<Fingerprint>,
+}
+
+pub struct Report {
+    pub results: Vec<WordResult>,
+    pub clusters: Clusters,
+    pub requests: u64,
+    pub warnings: Vec<String>,
+    /// Set when the scan stopped early, with the reason.
+    pub stopped: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub words: usize,
+    pub found: usize,
+    pub not_found: usize,
+    pub kinds: usize,
+    pub unstable: usize,
+    pub unanswered: usize,
+    pub not_tried: usize,
+    /// Answered after a retry (counted in found or not found too).
+    pub retried: usize,
+}
+
+impl Report {
+    pub fn tally(&self) -> Tally {
+        let mut t = Tally { words: self.results.len(), ..Tally::default() };
+        let mut kinds = HashSet::new();
+        for r in &self.results {
+            match &r.outcome {
+                Outcome::Found(_) => t.found += 1,
+                Outcome::NotFound { cluster } => {
+                    t.not_found += 1;
+                    kinds.insert(*cluster);
+                }
+                Outcome::Unstable => t.unstable += 1,
+                Outcome::Unanswered(_) => t.unanswered += 1,
+                Outcome::NotTried => t.not_tried += 1,
+            }
+            if r.retried {
+                t.retried += 1;
+            }
+        }
+        t.kinds = kinds.len();
+        t
+    }
+
+    pub fn found(&self) -> impl Iterator<Item = (&WordResult, &Hit)> {
+        self.results.iter().filter_map(|r| match &r.outcome {
+            Outcome::Found(h) => Some((r, h)),
+            _ => None,
+        })
+    }
+
+    /// Word indexes still to do: unanswered, unstable or not tried. This is what a resume
+    /// file holds.
+    pub fn pending(&self) -> Vec<usize> {
+        self.results
+            .iter()
+            .filter(|r| matches!(r.outcome, Outcome::Unanswered(_) | Outcome::Unstable | Outcome::NotTried))
+            .map(|r| r.index)
+            .collect()
+    }
+}
+
+/// True for outcomes that deserve another try.
+fn needs_retry(o: &Outcome) -> bool {
+    matches!(o, Outcome::Unanswered(_) | Outcome::Unstable)
+}
+
+/// How final an answer is: a later try replaces an earlier one only if it ranks higher.
+fn rank(o: &Outcome) -> u8 {
+    match o {
+        Outcome::NotTried => 0,
+        Outcome::Unanswered(_) => 1,
+        Outcome::Unstable => 2,
+        Outcome::Found(h) if !h.confirmed => 3,
+        Outcome::Found(_) | Outcome::NotFound { .. } => 4,
+    }
+}
+
+/// Calibration is learned per shape of the word that goes into the probe marker.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShapeKey {
+    ext: Option<String>,
+    slash: bool,
+    /// For the other markers: the real word index when its list is small, else random.
+    fixed: Vec<Option<usize>>,
+}
+
+/// (extension, trailing slash, length of the base word)
+fn word_shape(w: &str) -> (Option<String>, bool, usize) {
+    let slash = w.ends_with('/');
+    let core = w.trim_end_matches('/');
+    let ext = core.rsplit_once('.').and_then(|(base, e)| {
+        (!base.is_empty() && (1..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| e.to_ascii_lowercase())
+    });
+    let base_len = match &ext {
+        Some(e) => core.len() - e.len() - 1,
+        None => core.len(),
+    };
+    (ext, slash, base_len)
+}
+
+fn random_word(ext: Option<&str>, slash: bool, len: usize) -> String {
+    let mut w: String = (0..len)
+        .map(|_| {
+            let i = fastrand::usize(..36);
+            if i < 26 { (b'a' + i as u8) as char } else { (b'0' + (i - 26) as u8) as char }
+        })
+        .collect();
+    if let Some(e) = ext {
+        w.push('.');
+        w.push_str(e);
+    }
+    if slash {
+        w.push('/');
+    }
+    w
+}
+
+/// What to strip from a reply before comparing: the full URL, its path with and without
+/// the query, then the words themselves.
+fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
+    let mut v = vec![req.url.clone()];
+    if let Some((_, rest)) = req.url.split_once("://")
+        && let Some(slash) = rest.find('/')
+    {
+        let pq = &rest[slash..];
+        v.push(pq.to_string());
+        if let Some((p, _)) = pq.split_once('?') {
+            v.push(p.to_string());
+        }
+    }
+    v.extend(words.iter().cloned());
+    v
+}
+
+fn refs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+fn describe(e: &reqwest::Error) -> String {
+    let what = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "could not connect"
+    } else if e.is_body() || e.is_decode() {
+        "reply cut off"
+    } else if e.is_builder() {
+        "bad request"
+    } else {
+        "connection failed"
+    };
+    let mut detail = String::new();
+    let mut src = std::error::Error::source(e);
+    while let Some(s) = src {
+        detail = s.to_string();
+        src = s.source();
+    }
+    if detail.is_empty() { what.to_string() } else { format!("{what}: {detail}") }
+}
+
+/// Spaces requests out. Refusals double the gap and pause for Retry-After; every good
+/// answer halves the gap again.
+struct Gate {
+    state: Mutex<GateState>,
+}
+
+struct GateState {
+    gap: Duration,
+    next: Instant,
+    pause_until: Instant,
+    refused_streak: u32,
+}
+
+impl Gate {
+    fn new() -> Gate {
+        let now = Instant::now();
+        Gate { state: Mutex::new(GateState { gap: Duration::ZERO, next: now, pause_until: now, refused_streak: 0 }) }
+    }
+
+    async fn wait(&self) {
+        let slot = {
+            let mut s = self.state.lock().unwrap();
+            let start = Instant::now().max(s.next).max(s.pause_until);
+            s.next = start + s.gap;
+            start
+        };
+        tokio::time::sleep_until(slot.into()).await;
+    }
+
+    fn ok(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.gap /= 2;
+        if s.gap < Duration::from_millis(1) {
+            s.gap = Duration::ZERO;
+        }
+        s.refused_streak = 0;
+    }
+
+    /// Returns how many refusals came in a row.
+    fn refused(&self, retry_after: Option<Duration>) -> u32 {
+        let mut s = self.state.lock().unwrap();
+        s.gap = (s.gap * 2).max(Duration::from_millis(20)).min(Duration::from_secs(1));
+        let pause = retry_after.unwrap_or(Duration::from_secs(1)).min(Duration::from_secs(60));
+        s.pause_until = s.pause_until.max(Instant::now() + pause);
+        s.refused_streak += 1;
+        s.refused_streak
+    }
+
+    fn slow_down(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.gap = (s.gap * 2).max(Duration::from_millis(100)).min(Duration::from_secs(1));
+    }
+}
+
+struct Engine {
+    plan: Plan,
+    client: reqwest::Client,
+    opts: Options,
+    /// The marker that gets random words in probes: the first one used in the URL.
+    probe_marker: usize,
+    clusters: Mutex<Clusters>,
+    /// Which word shape produced each cluster, to check it again later.
+    cluster_shapes: Mutex<HashMap<usize, ShapeKey>>,
+    calibrated: Mutex<HashMap<ShapeKey, Arc<OnceCell<()>>>>,
+    requests: AtomicU64,
+    warnings: Mutex<Vec<String>>,
+    gate: Gate,
+    stop: AtomicBool,
+    stop_reason: Mutex<Option<String>>,
+    /// True while learning before the scan: those clusters are trusted.
+    learning_trusted: AtomicBool,
+    /// Calibration probes that got an answer, and the last failure reason.
+    calibration_answers: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+impl Engine {
+    fn words_of(&self, idx: &[usize]) -> Vec<String> {
+        self.plan.lists.iter().zip(idx).map(|(l, &i)| l.words[i].clone()).collect()
+    }
+
+    fn build(&self, words: &[String]) -> Request {
+        let a: Vec<(&str, &str)> =
+            self.plan.specs.iter().zip(words).map(|(s, w)| (s.name.as_str(), w.as_str())).collect();
+        self.plan.template.build(&a)
+    }
+
+    fn shape_key(&self, idx: &[usize]) -> ShapeKey {
+        let word = &self.plan.lists[self.probe_marker].words[idx[self.probe_marker]];
+        let (ext, slash, _) = word_shape(word);
+        let fixed = idx
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| (i != self.probe_marker && self.plan.lists[i].words.len() <= SMALL_LIST).then_some(w))
+            .collect();
+        ShapeKey { ext, slash, fixed }
+    }
+
+    fn probe_words(&self, key: &ShapeKey, len: usize) -> Vec<String> {
+        (0..self.plan.specs.len())
+            .map(|i| {
+                if i == self.probe_marker {
+                    random_word(key.ext.as_deref(), key.slash, len)
+                } else if let Some(w) = key.fixed[i] {
+                    self.plan.lists[i].words[w].clone()
+                } else {
+                    random_word(None, false, 10)
+                }
+            })
+            .collect()
+    }
+
+    fn halt(&self, reason: String) {
+        let mut r = self.stop_reason.lock().unwrap();
+        if r.is_none() {
+            *r = Some(reason);
+        }
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn warn(&self, msg: String) {
+        let mut w = self.warnings.lock().unwrap();
+        if !w.contains(&msg) {
+            w.push(msg);
+        }
+    }
+
+    /// One request. 429 and 503 count as "no usable answer" and slow the scan down.
+    async fn fetch(&self, req: &Request) -> Result<Response, String> {
+        let method = reqwest::Method::from_bytes(req.method.as_bytes())
+            .map_err(|_| format!("'{}' is not a valid HTTP method", req.method))?;
+        let mut b = self.client.request(method, &req.url);
+        for (k, v) in &req.headers {
+            b = b.header(k, v);
+        }
+        if let Some(body) = &req.body {
+            b = b.body(body.clone());
+        }
+        self.gate.wait().await;
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let result = self.receive(b).await;
+        if let Err(e) = &result {
+            *self.last_error.lock().unwrap() = Some(e.clone());
+        }
+        result
+    }
+
+    async fn receive(&self, b: reqwest::RequestBuilder) -> Result<Response, String> {
+        let mut resp = b.send().await.map_err(|e| describe(&e))?;
+        let status = resp.status().as_u16();
+        let header = |name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        if status == 429 || status == 503 {
+            let retry_after = header(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let streak = self.gate.refused(retry_after);
+            if streak >= self.opts.max_refused {
+                self.halt(format!(
+                    "the site refused {streak} requests in a row (HTTP {status}); stopped so as not to push it"
+                ));
+            }
+            return Err(format!("refused with HTTP {status}"));
+        }
+        let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
+        let location = header(reqwest::header::LOCATION);
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
+            let room = self.opts.max_body - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() >= self.opts.max_body {
+                break;
+            }
+        }
+        self.gate.ok();
+        Ok(Response {
+            status,
+            content_type,
+            location,
+            raw_len: body.len(),
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    }
+
+    /// For probes and confirmations: the same request tried again with a short backoff.
+    async fn fetch_retry(&self, req: &Request) -> Result<Response, String> {
+        let mut last = String::new();
+        for k in 0..=self.opts.retries {
+            if k > 0 {
+                tokio::time::sleep(Duration::from_millis(100 << (k - 1).min(4))).await;
+            }
+            match self.fetch(req).await {
+                Ok(r) => return Ok(r),
+                Err(e) => last = e,
+            }
+            if self.stopped() {
+                break;
+            }
+        }
+        Err(last)
+    }
+
+    fn learn(&self, fp: &Fingerprint, source: &'static str, key: &ShapeKey) {
+        let trusted = self.learning_trusted.load(Ordering::SeqCst);
+        let (id, new) = self.clusters.lock().unwrap().learn(fp, source, trusted);
+        if new {
+            self.cluster_shapes.lock().unwrap().insert(id, key.clone());
+        }
+    }
+
+    fn note_marker_in_body(&self, body: &str) {
+        for s in &self.plan.specs {
+            if body.contains(&s.name) {
+                self.warn(format!(
+                    "the target's own not-found page contains the text '{}'; if that is in the URL on purpose, pick another marker with --marker",
+                    s.name
+                ));
+            }
+        }
+    }
+
+    async fn calibrate(&self, key: &ShapeKey) {
+        let cell = self.calibrated.lock().unwrap().entry(key.clone()).or_default().clone();
+        cell.get_or_init(|| async {
+            for len in PROBE_LENGTHS {
+                let words = self.probe_words(key, len);
+                let req = self.build(&words);
+                match self.fetch_retry(&req).await {
+                    Ok(r) => {
+                        self.calibration_answers.fetch_add(1, Ordering::Relaxed);
+                        self.note_marker_in_body(&r.body);
+                        let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
+                        self.learn(&fp, "calibration", key);
+                    }
+                    // no point in more probes for this shape if one got nothing back
+                    Err(_) => break,
+                }
+            }
+        })
+        .await;
+    }
+
+    /// A random word of this shape still lands on a trusted not-found page.
+    async fn probe_trusted(&self, key: &ShapeKey) -> bool {
+        let words = self.probe_words(key, 12);
+        let req = self.build(&words);
+        match self.fetch_retry(&req).await {
+            Ok(r) => {
+                let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
+                self.clusters.lock().unwrap().find_trusted(&fp).is_some()
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// After a change was seen: probe with growing pauses until the target is back.
+    async fn wait_for_recovery(&self, key: &ShapeKey) -> bool {
+        let deadline = Instant::now() + self.opts.recovery_wait;
+        let mut pause = Duration::from_millis(250);
+        while Instant::now() < deadline && !self.stopped() {
+            tokio::time::sleep(pause).await;
+            if self.probe_trusted(key).await {
+                return true;
+            }
+            pause = (pause * 2).min(Duration::from_secs(2));
+        }
+        false
+    }
+
+    /// Clusters learned since `first_new`: kept (and trusted) only if random words still
+    /// produce them now. Returns the ids retired.
+    async fn verify_new_clusters(&self, first_new: usize) -> Vec<usize> {
+        let new: Vec<(usize, ShapeKey)> = {
+            let shapes = self.cluster_shapes.lock().unwrap();
+            let c = self.clusters.lock().unwrap();
+            c.list[first_new.min(c.list.len())..]
+                .iter()
+                .filter(|cl| cl.active)
+                .filter_map(|cl| shapes.get(&cl.id).map(|k| (cl.id, k.clone())))
+                .collect()
+        };
+        let mut retired = Vec::new();
+        for (id, key) in new {
+            let mut seen = false;
+            for _ in 0..2 {
+                let words = self.probe_words(&key, 12);
+                let req = self.build(&words);
+                if let Ok(r) = self.fetch_retry(&req).await {
+                    let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
+                    if self.clusters.lock().unwrap().list[id].matches(&fp) {
+                        seen = true;
+                        break;
+                    }
+                }
+            }
+            let mut c = self.clusters.lock().unwrap();
+            if seen {
+                c.list[id].trusted = true;
+            } else {
+                c.list[id].active = false;
+                retired.push(id);
+            }
+        }
+        retired
+    }
+
+    fn find(&self, fp: &Fingerprint) -> Option<usize> {
+        self.clusters.lock().unwrap().find(fp)
+    }
+
+    fn result(&self, index: usize, outcome: Outcome) -> WordResult {
+        let words = self.words_of(&self.plan.combos.get(index));
+        WordResult { index, request: self.build(&words), words, outcome, retried: false, fingerprint: None }
+    }
+
+    async fn scan_one(&self, index: usize) -> WordResult {
+        let idx = self.plan.combos.get(index);
+        let words = self.words_of(&idx);
+        let request = self.build(&words);
+        let done = |outcome, fingerprint| WordResult {
+            index,
+            words: words.clone(),
+            request: request.clone(),
+            outcome,
+            retried: false,
+            fingerprint,
+        };
+        if self.stopped() {
+            return done(Outcome::NotTried, None);
+        }
+        let strip = strip_list(&request, &words);
+        let key = self.shape_key(&idx);
+        self.calibrate(&key).await;
+
+        let first = match self.fetch(&request).await {
+            Ok(r) => r,
+            Err(e) => return done(Outcome::Unanswered(e), None),
+        };
+        let fp = Fingerprint::of(&first, &refs(&strip));
+        if let Some(cluster) = self.find(&fp) {
+            return done(Outcome::NotFound { cluster }, Some(fp));
+        }
+
+        // Looks like a hit. Ask again, and ask for a random word of the same shape: if the
+        // random word looks the same, it is a not-found page we had not learned yet.
+        let (_, _, base_len) = word_shape(&words[self.probe_marker]);
+        let probe = self.probe_words(&key, base_len.max(10));
+        let probe_request = self.build(&probe);
+        let probe_strip = strip_list(&probe_request, &probe);
+        let (again, random) = tokio::join!(self.fetch_retry(&request), self.fetch_retry(&probe_request));
+        if let Ok(r) = random {
+            let pfp = Fingerprint::of(&r, &refs(&probe_strip));
+            if self.find(&pfp).is_none() {
+                self.learn(&pfp, "confirmation", &key);
+            }
+        }
+        if let Some(cluster) = self.find(&fp) {
+            return done(Outcome::NotFound { cluster }, Some(fp));
+        }
+
+        let hit = |confirmed| Hit {
+            status: first.status,
+            raw_len: first.raw_len,
+            content_type: fp.content_type.clone(),
+            title: fp.title.clone(),
+            redirect: first.location.clone(),
+            words: first.body.split_whitespace().count(),
+            lines: first.body.lines().count(),
+            body: first.body.chars().take(64 * 1024).collect(),
+            confirmed,
+        };
+        match again {
+            Err(_) => done(Outcome::Found(hit(false)), Some(fp.clone())),
+            Ok(r2) => {
+                let fp2 = Fingerprint::of(&r2, &refs(&strip));
+                if fp2.status != fp.status
+                    || distance(fp.simhash, fp2.simhash) > STABLE_DISTANCE
+                    || self.find(&fp2).is_some()
+                {
+                    done(Outcome::Unstable, Some(fp.clone()))
+                } else {
+                    done(Outcome::Found(hit(true)), Some(fp.clone()))
+                }
+            }
+        }
+    }
+}
+
+async fn run_words(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<WordResult>, String> {
+    let mut out = Vec::with_capacity(indices.len());
+    let mut jobs = stream::iter(indices.to_vec())
+        .map(|n| {
+            let e = engine.clone();
+            tokio::spawn(async move { e.scan_one(n).await })
+        })
+        .buffer_unordered(engine.opts.concurrency.max(1));
+    while let Some(joined) = jobs.next().await {
+        out.push(joined.map_err(|e| format!("internal error: {e}"))?);
+    }
+    Ok(out)
+}
+
+/// Runs words in batches, checking after each batch that the target has not changed.
+async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<WordResult>, String> {
+    let size = match engine.opts.batch {
+        0 => (engine.opts.concurrency * 50).max(1000),
+        n => n,
+    };
+    let mut out: Vec<WordResult> = Vec::with_capacity(indices.len());
+    for batch in indices.chunks(size) {
+        if engine.stopped() {
+            out.extend(batch.iter().map(|&n| engine.result(n, Outcome::NotTried)));
+            continue;
+        }
+        let key = engine.shape_key(&engine.plan.combos.get(batch[0]));
+        let mut attempt = 0;
+        loop {
+            let first_new = engine.clusters.lock().unwrap().list.len();
+            let results = run_words(engine, batch).await?;
+            if engine.stopped() {
+                out.extend(results);
+                break;
+            }
+            let drifted = !engine.probe_trusted(&key).await;
+            if drifted {
+                engine.gate.slow_down();
+                engine.warn("the target's not-found page changed during the scan (a block or rate-limit page?); slowed down and checked the affected words again".into());
+                if !engine.wait_for_recovery(&key).await {
+                    engine.halt(format!(
+                        "the target's not-found page changed and did not change back within {} s",
+                        engine.opts.recovery_wait.as_secs()
+                    ));
+                    let why = "the target changed during the scan";
+                    out.extend(batch.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.into()))));
+                    break;
+                }
+            }
+            let retired = engine.verify_new_clusters(first_new).await;
+            if !drifted && retired.is_empty() {
+                out.extend(results);
+                break;
+            }
+            attempt += 1;
+            if attempt >= BATCH_ATTEMPTS {
+                let why = "the target kept changing during the scan";
+                out.extend(batch.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.into()))));
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Scans `indices` (all words when `None`).
+pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(opts.timeout)
+        .user_agent(concat!("fuzztally/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| describe(&e))?;
+    let probe_marker = plan.specs.iter().position(|s| plan.template.url.contains(&s.name)).unwrap_or(0);
+    let indices: Vec<usize> = indices.unwrap_or_else(|| (0..plan.total).collect());
+    let engine = Arc::new(Engine {
+        plan,
+        client,
+        opts,
+        probe_marker,
+        clusters: Mutex::new(Clusters::default()),
+        cluster_shapes: Mutex::new(HashMap::new()),
+        calibrated: Mutex::new(HashMap::new()),
+        requests: AtomicU64::new(0),
+        warnings: Mutex::new(Vec::new()),
+        gate: Gate::new(),
+        stop: AtomicBool::new(false),
+        stop_reason: Mutex::new(None),
+        learning_trusted: AtomicBool::new(true),
+        calibration_answers: AtomicU64::new(0),
+        last_error: Mutex::new(None),
+    });
+
+    let ctrl_c = {
+        let e = engine.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                e.halt("stopped with Ctrl-C".into());
+            }
+        })
+    };
+
+    // Learn every word shape before the scan, so those clusters are trusted.
+    let mut keys: Vec<ShapeKey> = Vec::new();
+    let mut seen = HashSet::new();
+    for &n in &indices {
+        let k = engine.shape_key(&engine.plan.combos.get(n));
+        if seen.insert(k.clone()) {
+            keys.push(k);
+        }
+    }
+    for k in &keys {
+        engine.calibrate(k).await;
+    }
+    engine.learning_trusted.store(false, Ordering::SeqCst);
+
+    let mut results = if engine.calibration_answers.load(Ordering::Relaxed) == 0 && !indices.is_empty() {
+        let why = engine.last_error.lock().unwrap().clone().unwrap_or_else(|| "no reply".into());
+        engine.halt(format!("the target did not answer any calibration request ({why})"));
+        indices.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.clone()))).collect()
+    } else {
+        run_batches(&engine, &indices).await?
+    };
+
+    // Retry rounds for words that are not settled: no usable answer, or asked twice and
+    // answered differently (a block page or a changing target in between).
+    for round in 0..engine.opts.retries {
+        if engine.stopped() {
+            break;
+        }
+        let pending: Vec<usize> = results.iter().filter(|r| needs_retry(&r.outcome)).map(|r| r.index).collect();
+        if pending.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250 << round.min(4))).await;
+        let again = run_batches(&engine, &pending).await?;
+        let mut by_index: HashMap<usize, WordResult> = again.into_iter().map(|r| (r.index, r)).collect();
+        for r in &mut results {
+            if let Some(mut new) = by_index.remove(&r.index) {
+                // keep the older answer unless the new one is better
+                if rank(&new.outcome) <= rank(&r.outcome) {
+                    continue;
+                }
+                new.retried = true;
+                *r = new;
+            }
+        }
+    }
+    ctrl_c.abort();
+
+    results.sort_by_key(|r| r.index);
+    // Final pass: clusters learned late may explain hits recorded early.
+    let clusters = engine.clusters.lock().unwrap().clone();
+    for r in &mut results {
+        if let (Outcome::Found(_), Some(fp)) = (&r.outcome, &r.fingerprint)
+            && let Some(cluster) = clusters.find(fp)
+        {
+            r.outcome = Outcome::NotFound { cluster };
+        }
+    }
+    let warnings = engine.warnings.lock().unwrap().clone();
+    let stopped = engine.stop_reason.lock().unwrap().clone();
+    Ok(Report { results, clusters, requests: engine.requests.load(Ordering::Relaxed), warnings, stopped })
+}
+
+/// A bare result for tests of code that only looks at the request.
+#[doc(hidden)]
+pub fn test_result(request: Request) -> WordResult {
+    WordResult {
+        index: 0,
+        words: vec![],
+        request,
+        outcome: Outcome::NotTried,
+        retried: false,
+        fingerprint: None,
+    }
+}
+
+pub fn scan_blocking(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(scan(plan, opts, indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_list_has_url_path_and_words() {
+        let r = Request { method: "GET".into(), url: "https://h.test/api/js?x=1".into(), headers: vec![], body: None };
+        assert_eq!(
+            strip_list(&r, &["js".into()]),
+            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "js"]
+        );
+    }
+
+    #[test]
+    fn shapes() {
+        assert_eq!(word_shape("admin"), (None, false, 5));
+        assert_eq!(word_shape("config.php"), (Some("php".into()), false, 6));
+        assert_eq!(word_shape("backup/"), (None, true, 6));
+        assert_eq!(word_shape(".htaccess"), (None, false, 9));
+        assert_eq!(word_shape("a.verylongext"), (None, false, 13));
+        assert_eq!(word_shape("Old.PHP"), (Some("php".into()), false, 3));
+    }
+
+    #[test]
+    fn random_word_shape() {
+        let w = random_word(Some("bak"), true, 8);
+        assert_eq!(w.len(), 8 + 4 + 1);
+        assert!(w.ends_with(".bak/"));
+        assert_eq!(word_shape(&w), (Some("bak".into()), true, 8));
+    }
+
+    #[tokio::test]
+    async fn gate_backs_off_and_recovers() {
+        let g = Gate::new();
+        assert_eq!(g.refused(Some(Duration::ZERO)), 1);
+        assert_eq!(g.refused(Some(Duration::ZERO)), 2);
+        assert!(g.state.lock().unwrap().gap >= Duration::from_millis(40));
+        for _ in 0..12 {
+            g.ok();
+        }
+        let s = g.state.lock().unwrap();
+        assert_eq!(s.gap, Duration::ZERO);
+        assert_eq!(s.refused_streak, 0);
+    }
+}

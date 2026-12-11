@@ -1,0 +1,4192 @@
+[
+ {
+  "scenario": "403 everywhere, plus a real page with the same line count",
+  "folder": "/a387/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.12357282638549805,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.15263795852661133,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.11319971084594727,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.1289055347442627,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.10407590866088867,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "403 everywhere, plus a real page with the same line count",
+  "folder": "/a387/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15107417106628418,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15090060234069824,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15298795700073242,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15168094635009766,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/a387/.env",
+     "/a387/.git",
+     "/a387/account",
+     "/a387/api",
+     "/a387/backup",
+     "/a387/config",
+     "/a387/css",
+     "/a387/data",
+     "/a387/debug",
+     "/a387/dev",
+     "/a387/docs",
+     "/a387/files",
+     "/a387/health",
+     "/a387/images",
+     "/a387/index",
+     "/a387/js",
+     "/a387/login",
+     "/a387/logout",
+     "/a387/metrics",
+     "/a387/old",
+     "/a387/panel2",
+     "/a387/private",
+     "/a387/readme.txt",
+     "/a387/robots.txt",
+     "/a387/secret",
+     "/a387/server-status",
+     "/a387/staging",
+     "/a387/static",
+     "/a387/status",
+     "/a387/test",
+     "/a387/tmp",
+     "/a387/uploads",
+     "/a387/user",
+     "/a387/v1",
+     "/a387/v2",
+     "/a387/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15271878242492676,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "403 everywhere, plus a real page with the same line count",
+  "folder": "/a387/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1501009464263916,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15016508102416992,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15546083450317383,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1500701904296875,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1520230770111084,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "403 everywhere, plus a real page with the same line count",
+  "folder": "/a387/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0284810066223145,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0182511806488037,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0313096046447754,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.032088279724121,
+    "words": 37
+   },
+   {
+    "found": [
+     "/a387/panel"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0201637744903564,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "soft 404: 200 page with timestamp and reflected word",
+  "folder": "/soft/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.1191866397857666,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.14569854736328125,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.14553546905517578,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.14403462409973145,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.12298202514648438,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "soft 404: 200 page with timestamp and reflected word",
+  "folder": "/soft/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/admin",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.14998793601989746,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/admin",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.14978790283203125,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/admin",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15287566184997559,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/admin",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1522977352142334,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/admin",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/soft/.env",
+     "/soft/.git",
+     "/soft/account",
+     "/soft/api",
+     "/soft/backup",
+     "/soft/config",
+     "/soft/css",
+     "/soft/data",
+     "/soft/debug",
+     "/soft/dev",
+     "/soft/docs",
+     "/soft/files",
+     "/soft/health",
+     "/soft/images",
+     "/soft/index",
+     "/soft/js",
+     "/soft/login",
+     "/soft/logout",
+     "/soft/metrics",
+     "/soft/old",
+     "/soft/panel2",
+     "/soft/private",
+     "/soft/readme.txt",
+     "/soft/robots.txt",
+     "/soft/secret",
+     "/soft/server-status",
+     "/soft/staging",
+     "/soft/static",
+     "/soft/status",
+     "/soft/test",
+     "/soft/tmp",
+     "/soft/uploads",
+     "/soft/user",
+     "/soft/v1",
+     "/soft/v2",
+     "/soft/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.14953970909118652,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "soft 404: 200 page with timestamp and reflected word",
+  "folder": "/soft/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15130305290222168,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1514606475830078,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15309596061706543,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.14978623390197754,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15102314949035645,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "soft 404: 200 page with timestamp and reflected word",
+  "folder": "/soft/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0193374156951904,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0208041667938232,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0203111171722412,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.020127773284912,
+    "words": 37
+   },
+   {
+    "found": [
+     "/soft/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0187528133392334,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "JSON API, error bodies change every request",
+  "folder": "/api/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.11568427085876465,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.11166667938232422,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.16155147552490234,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.11347150802612305,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.12578797340393066,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "JSON API, error bodies change every request",
+  "folder": "/api/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1497647762298584,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15118956565856934,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15397906303405762,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1487734317779541,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1512308120727539,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "JSON API, error bodies change every request",
+  "folder": "/api/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15011310577392578,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15111947059631348,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1504662036895752,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15154790878295898,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1506938934326172,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "JSON API, error bodies change every request",
+  "folder": "/api/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0233166217803955,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0348546504974365,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0183465480804443,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0355603694915771,
+    "words": 37
+   },
+   {
+    "found": [
+     "/api/users"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.033090591430664,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "case-insensitive folder",
+  "folder": "/ci/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.1000528335571289,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.14379286766052246,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.11184549331665039,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.15758228302001953,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 0.1293783187866211,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "case-insensitive folder",
+  "folder": "/ci/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15030765533447266,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.14948391914367676,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1513807773590088,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15112018585205078,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15280365943908691,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "case-insensitive folder",
+  "folder": "/ci/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15029048919677734,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15161824226379395,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15180397033691406,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.14961719512939453,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15456080436706543,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "case-insensitive folder",
+  "folder": "/ci/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0190999507904053,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0239689350128174,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0288283824920654,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0345385074615479,
+    "words": 37
+   },
+   {
+    "found": [
+     "/ci/admin"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0203289985656738,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "wildcard folder (nothing real)",
+  "folder": "/wild/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.11607623100280762,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.12183141708374023,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.12228107452392578,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.11253046989440918,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.13627171516418457,
+    "words": 36
+   }
+  ]
+ },
+ {
+  "scenario": "wildcard folder (nothing real)",
+  "folder": "/wild/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 36,
+    "seconds": 0.15300941467285156,
+    "words": 36
+   },
+   {
+    "found": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 36,
+    "seconds": 0.15187454223632812,
+    "words": 36
+   },
+   {
+    "found": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 36,
+    "seconds": 0.15456557273864746,
+    "words": 36
+   },
+   {
+    "found": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 36,
+    "seconds": 0.1520097255706787,
+    "words": 36
+   },
+   {
+    "found": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/wild/.env",
+     "/wild/.git",
+     "/wild/account",
+     "/wild/api",
+     "/wild/backup",
+     "/wild/config",
+     "/wild/css",
+     "/wild/data",
+     "/wild/debug",
+     "/wild/dev",
+     "/wild/docs",
+     "/wild/files",
+     "/wild/health",
+     "/wild/images",
+     "/wild/index",
+     "/wild/js",
+     "/wild/login",
+     "/wild/logout",
+     "/wild/metrics",
+     "/wild/old",
+     "/wild/panel2",
+     "/wild/private",
+     "/wild/readme.txt",
+     "/wild/robots.txt",
+     "/wild/secret",
+     "/wild/server-status",
+     "/wild/staging",
+     "/wild/static",
+     "/wild/status",
+     "/wild/test",
+     "/wild/tmp",
+     "/wild/uploads",
+     "/wild/user",
+     "/wild/v1",
+     "/wild/v2",
+     "/wild/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 36,
+    "seconds": 0.15327763557434082,
+    "words": 36
+   }
+  ]
+ },
+ {
+  "scenario": "wildcard folder (nothing real)",
+  "folder": "/wild/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 42,
+    "seconds": 0.15322017669677734,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 42,
+    "seconds": 0.1524670124053955,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 42,
+    "seconds": 0.15034770965576172,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 42,
+    "seconds": 0.15111398696899414,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 42,
+    "seconds": 0.15207600593566895,
+    "words": 36
+   }
+  ]
+ },
+ {
+  "scenario": "wildcard folder (nothing real)",
+  "folder": "/wild/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0216994285583496,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0490381717681885,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0238773822784424,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0331518650054932,
+    "words": 36
+   },
+   {
+    "found": [],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0355098247528076,
+    "words": 36
+   }
+  ]
+ },
+ {
+  "scenario": "first 2 requests per path dropped",
+  "folder": "/flaky/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/flaky/found"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 142,
+    "seconds": 4.3690025806427,
+    "words": 37
+   },
+   {
+    "found": [
+     "/flaky/found"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 142,
+    "seconds": 4.3764636516571045,
+    "words": 37
+   },
+   {
+    "found": [
+     "/flaky/found"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 142,
+    "seconds": 4.3988096714019775,
+    "words": 37
+   },
+   {
+    "found": [
+     "/flaky/found"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 142,
+    "seconds": 4.400628328323364,
+    "words": 37
+   },
+   {
+    "found": [
+     "/flaky/found"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 142,
+    "seconds": 4.323824644088745,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "first 2 requests per path dropped",
+  "folder": "/flaky/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.1510465145111084,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15701699256896973,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15031003952026367,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15178418159484863,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15088558197021484,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "first 2 requests per path dropped",
+  "folder": "/flaky/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.1521153450012207,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15267181396484375,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15076279640197754,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.15004825592041016,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 74,
+    "seconds": 0.1497511863708496,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "first 2 requests per path dropped",
+  "folder": "/flaky/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 47,
+    "seconds": 1.0254902839660645,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 47,
+    "seconds": 1.021700143814087,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 47,
+    "seconds": 1.0301284790039062,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 47,
+    "seconds": 1.0196988582611084,
+    "words": 37
+   },
+   {
+    "found": [],
+    "missed": [
+     "/flaky/found"
+    ],
+    "extra": [],
+    "exact": false,
+    "warned": true,
+    "requests": 47,
+    "seconds": 1.0333061218261719,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "429 rate-limit window mid-scan",
+  "folder": "/limit/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 62,
+    "seconds": 0.5792582035064697,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 62,
+    "seconds": 0.610175609588623,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 62,
+    "seconds": 0.5216846466064453,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 62,
+    "seconds": 0.6561930179595947,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 62,
+    "seconds": 0.5373411178588867,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "429 rate-limit window mid-scan",
+  "folder": "/limit/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15204620361328125,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15287137031555176,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1496591567993164,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15259623527526855,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15089893341064453,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "429 rate-limit window mid-scan",
+  "folder": "/limit/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1542370319366455,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.14923977851867676,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1507859230041504,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.148850679397583,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15273666381835938,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "429 rate-limit window mid-scan",
+  "folder": "/limit/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/config",
+     "/limit/data",
+     "/limit/debug",
+     "/limit/health",
+     "/limit/hit",
+     "/limit/metrics",
+     "/limit/private",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/staging",
+     "/limit/status",
+     "/limit/v1",
+     "/limit/v2",
+     "/limit/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/config",
+     "/limit/data",
+     "/limit/debug",
+     "/limit/health",
+     "/limit/metrics",
+     "/limit/private",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/staging",
+     "/limit/status",
+     "/limit/v1",
+     "/limit/v2",
+     "/limit/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0290484428405762,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/api",
+     "/limit/backup",
+     "/limit/data",
+     "/limit/dev",
+     "/limit/health",
+     "/limit/hit",
+     "/limit/metrics",
+     "/limit/private",
+     "/limit/robots.txt",
+     "/limit/secret",
+     "/limit/staging",
+     "/limit/static",
+     "/limit/status",
+     "/limit/tmp",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "missed": [],
+    "extra": [
+     "/limit/api",
+     "/limit/backup",
+     "/limit/data",
+     "/limit/dev",
+     "/limit/health",
+     "/limit/metrics",
+     "/limit/private",
+     "/limit/robots.txt",
+     "/limit/secret",
+     "/limit/staging",
+     "/limit/static",
+     "/limit/status",
+     "/limit/tmp",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0316917896270752,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/api",
+     "/limit/backup",
+     "/limit/config",
+     "/limit/debug",
+     "/limit/dev",
+     "/limit/health",
+     "/limit/hit",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/staging",
+     "/limit/status",
+     "/limit/test",
+     "/limit/tmp",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "missed": [],
+    "extra": [
+     "/limit/api",
+     "/limit/backup",
+     "/limit/config",
+     "/limit/debug",
+     "/limit/dev",
+     "/limit/health",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/staging",
+     "/limit/status",
+     "/limit/test",
+     "/limit/tmp",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.032254695892334,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/data",
+     "/limit/debug",
+     "/limit/health",
+     "/limit/hit",
+     "/limit/images",
+     "/limit/index",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/status",
+     "/limit/test",
+     "/limit/v1",
+     "/limit/v2",
+     "/limit/wp-admin"
+    ],
+    "missed": [],
+    "extra": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/data",
+     "/limit/debug",
+     "/limit/health",
+     "/limit/images",
+     "/limit/index",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/server-status",
+     "/limit/status",
+     "/limit/test",
+     "/limit/v1",
+     "/limit/v2",
+     "/limit/wp-admin"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0294394493103027,
+    "words": 37
+   },
+   {
+    "found": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/css",
+     "/limit/files",
+     "/limit/health",
+     "/limit/hit",
+     "/limit/js",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/secret",
+     "/limit/server-status",
+     "/limit/status",
+     "/limit/tmp",
+     "/limit/uploads",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "missed": [],
+    "extra": [
+     "/limit/.git",
+     "/limit/api",
+     "/limit/css",
+     "/limit/files",
+     "/limit/health",
+     "/limit/js",
+     "/limit/metrics",
+     "/limit/robots.txt",
+     "/limit/secret",
+     "/limit/server-status",
+     "/limit/status",
+     "/limit/tmp",
+     "/limit/uploads",
+     "/limit/v1",
+     "/limit/v2"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0330374240875244,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "block page (200) mid-scan",
+  "folder": "/block/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 106,
+    "seconds": 0.19979214668273926,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 77,
+    "seconds": 0.40657472610473633,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 102,
+    "seconds": 0.16161465644836426,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 77,
+    "seconds": 0.41937828063964844,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 77,
+    "seconds": 0.4295618534088135,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "block page (200) mid-scan",
+  "folder": "/block/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/block/account",
+     "/block/docs",
+     "/block/hit",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/docs",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15123844146728516,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/account",
+     "/block/docs",
+     "/block/hit",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/docs",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15053057670593262,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/account",
+     "/block/docs",
+     "/block/hit",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/docs",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15067291259765625,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/account",
+     "/block/docs",
+     "/block/hit",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/docs",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1528453826904297,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/account",
+     "/block/docs",
+     "/block/hit",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/docs",
+     "/block/logout",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.1511368751525879,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "block page (200) mid-scan",
+  "folder": "/block/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1531362533569336,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15141963958740234,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15220975875854492,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1506669521331787,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.1499631404876709,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "block page (200) mid-scan",
+  "folder": "/block/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0202453136444092,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.033109188079834,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/account",
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/v2"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/account",
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/readme.txt",
+     "/block/tmp",
+     "/block/v2"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0334339141845703,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp",
+     "/block/user"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.032175064086914,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/hit",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "missed": [],
+    "extra": [
+     "/block/data",
+     "/block/debug",
+     "/block/docs",
+     "/block/files",
+     "/block/health",
+     "/block/metrics",
+     "/block/panel2",
+     "/block/readme.txt",
+     "/block/status",
+     "/block/tmp"
+    ],
+    "exact": false,
+    "warned": false,
+    "requests": 47,
+    "seconds": 1.0205893516540527,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "folder redirect, no recursion",
+  "folder": "/rec/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 45,
+    "seconds": 0.12999773025512695,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 45,
+    "seconds": 0.13556957244873047,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 45,
+    "seconds": 0.14437079429626465,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 45,
+    "seconds": 0.12111186981201172,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 45,
+    "seconds": 0.10573220252990723,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "folder redirect, no recursion",
+  "folder": "/rec/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.153153657913208,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15116024017333984,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15170598030090332,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15232276916503906,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 37,
+    "seconds": 0.15247440338134766,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "folder redirect, no recursion",
+  "folder": "/rec/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.14995646476745605,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15277719497680664,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15162253379821777,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15230035781860352,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 43,
+    "seconds": 0.15206551551818848,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "folder redirect, no recursion",
+  "folder": "/rec/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0338687896728516,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.034247875213623,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0340182781219482,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.0229771137237549,
+    "words": 37
+   },
+   {
+    "found": [
+     "/rec/docs"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 46,
+    "seconds": 1.034799337387085,
+    "words": 37
+   }
+  ]
+ },
+ {
+  "scenario": "speed: 5,000 words, plain 404 site",
+  "folder": "/plain/",
+  "tool": "fuzztally",
+  "runs": [
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5015,
+    "seconds": 1.8903968334197998,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5015,
+    "seconds": 2.2882513999938965,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5015,
+    "seconds": 1.730757474899292,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5015,
+    "seconds": 2.011043071746826,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5015,
+    "seconds": 1.7738606929779053,
+    "words": 5002
+   }
+  ]
+ },
+ {
+  "scenario": "speed: 5,000 words, plain 404 site",
+  "folder": "/plain/",
+  "tool": "ffuf (default)",
+  "runs": [
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5002,
+    "seconds": 2.787837505340576,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5002,
+    "seconds": 2.7901196479797363,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5002,
+    "seconds": 2.789555072784424,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5002,
+    "seconds": 2.7884457111358643,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5002,
+    "seconds": 2.9162588119506836,
+    "words": 5002
+   }
+  ]
+ },
+ {
+  "scenario": "speed: 5,000 words, plain 404 site",
+  "folder": "/plain/",
+  "tool": "ffuf -ac",
+  "runs": [
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5008,
+    "seconds": 2.9143009185791016,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5008,
+    "seconds": 2.9132299423217773,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5008,
+    "seconds": 2.9126503467559814,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5008,
+    "seconds": 2.9152448177337646,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5008,
+    "seconds": 2.9104204177856445,
+    "words": 5002
+   }
+  ]
+ },
+ {
+  "scenario": "speed: 5,000 words, plain 404 site",
+  "folder": "/plain/",
+  "tool": "feroxbuster",
+  "runs": [
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5012,
+    "seconds": 1.032242774963379,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5012,
+    "seconds": 2.0270185470581055,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5012,
+    "seconds": 1.037482500076294,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5012,
+    "seconds": 2.0369815826416016,
+    "words": 5002
+   },
+   {
+    "found": [
+     "/plain/known1",
+     "/plain/known2"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 5012,
+    "seconds": 2.038412570953369,
+    "words": 5002
+   }
+  ]
+ }
+]
