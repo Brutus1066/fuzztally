@@ -13,7 +13,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.5775110721588135,
+    "seconds": 0.16818475723266602,
     "words": 37
    },
    {
@@ -25,7 +25,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16265296936035156,
+    "seconds": 0.15845775604248047,
     "words": 37
    },
    {
@@ -37,7 +37,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.14306879043579102,
+    "seconds": 0.15401601791381836,
     "words": 37
    },
    {
@@ -49,7 +49,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.11604142189025879,
+    "seconds": 0.16108179092407227,
     "words": 37
    },
    {
@@ -61,7 +61,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.13800430297851562,
+    "seconds": 0.18633031845092773,
     "words": 37
    }
   ]
@@ -646,7 +646,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.14473438262939453,
+    "seconds": 0.16985344886779785,
     "words": 37
    },
    {
@@ -658,7 +658,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15240883827209473,
+    "seconds": 0.1838991641998291,
     "words": 37
    },
    {
@@ -670,7 +670,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.13958096504211426,
+    "seconds": 0.16222357749938965,
     "words": 37
    },
    {
@@ -682,7 +682,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15309405326843262,
+    "seconds": 0.16987204551696777,
     "words": 37
    },
    {
@@ -694,7 +694,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16353440284729004,
+    "seconds": 0.17326807975769043,
     "words": 37
    }
   ]
@@ -1279,7 +1279,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1327037811279297,
+    "seconds": 0.17455577850341797,
     "words": 37
    },
    {
@@ -1291,7 +1291,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15006613731384277,
+    "seconds": 0.16822171211242676,
     "words": 37
    },
    {
@@ -1303,7 +1303,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1233668327331543,
+    "seconds": 0.18260908126831055,
     "words": 37
    },
    {
@@ -1315,7 +1315,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1631925106048584,
+    "seconds": 0.15441513061523438,
     "words": 37
    },
    {
@@ -1327,7 +1327,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1450183391571045,
+    "seconds": 0.18047571182250977,
     "words": 37
    }
   ]
@@ -1547,7 +1547,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1138143539428711,
+    "seconds": 0.16451525688171387,
     "words": 37
    },
    {
@@ -1559,7 +1559,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.13657903671264648,
+    "seconds": 0.20590710639953613,
     "words": 37
    },
    {
@@ -1571,7 +1571,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1444251537322998,
+    "seconds": 0.16683554649353027,
     "words": 37
    },
    {
@@ -1583,7 +1583,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.13658952713012695,
+    "seconds": 0.15891075134277344,
     "words": 37
    },
    {
@@ -1595,7 +1595,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1446704864501953,
+    "seconds": 0.1670057773590088,
     "words": 37
    }
   ]
@@ -1813,7 +1813,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.11951088905334473,
+    "seconds": 0.1536269187927246,
     "words": 36
    },
    {
@@ -1823,7 +1823,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.12125921249389648,
+    "seconds": 0.12977957725524902,
     "words": 36
    },
    {
@@ -1833,7 +1833,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.12165951728820801,
+    "seconds": 0.14318490028381348,
     "words": 36
    },
    {
@@ -1843,7 +1843,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.11345934867858887,
+    "seconds": 0.127532958984375,
     "words": 36
    },
    {
@@ -1853,7 +1853,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.1283261775970459,
+    "seconds": 0.15189385414123535,
     "words": 36
    }
   ]
@@ -2413,7 +2413,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.415866136550903,
+    "seconds": 4.519726514816284,
     "words": 37
    },
    {
@@ -2425,7 +2425,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.46656608581543,
+    "seconds": 4.516315937042236,
     "words": 37
    },
    {
@@ -2437,7 +2437,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.392157316207886,
+    "seconds": 4.506287097930908,
     "words": 37
    },
    {
@@ -2449,7 +2449,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.393494367599487,
+    "seconds": 4.577576398849487,
     "words": 37
    },
    {
@@ -2461,7 +2461,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.440452814102173,
+    "seconds": 4.535788059234619,
     "words": 37
    }
   ]
@@ -2681,7 +2681,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.5291967391967773,
+    "seconds": 0.5932521820068359,
     "words": 37
    },
    {
@@ -2693,7 +2693,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.5541152954101562,
+    "seconds": 0.9296252727508545,
     "words": 37
    },
    {
@@ -2705,7 +2705,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.6592090129852295,
+    "seconds": 1.417492151260376,
     "words": 37
    },
    {
@@ -2717,7 +2717,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.5944499969482422,
+    "seconds": 1.21773362159729,
     "words": 37
    },
    {
@@ -2729,7 +2729,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.7287240028381348,
+    "seconds": 1.550609827041626,
     "words": 37
    }
   ]
@@ -3104,7 +3104,7 @@
     "exact": true,
     "warned": false,
     "requests": 78,
-    "seconds": 0.4289264678955078,
+    "seconds": 0.4491746425628662,
     "words": 37
    },
    {
@@ -3116,7 +3116,7 @@
     "exact": true,
     "warned": false,
     "requests": 78,
-    "seconds": 0.42088985443115234,
+    "seconds": 0.47432851791381836,
     "words": 37
    },
    {
@@ -3128,7 +3128,19 @@
     "exact": true,
     "warned": false,
     "requests": 78,
-    "seconds": 0.44254231452941895,
+    "seconds": 0.48209071159362793,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 78,
+    "seconds": 0.47824931144714355,
     "words": 37
    },
    {
@@ -3140,19 +3152,7 @@
     "exact": true,
     "warned": false,
     "requests": 105,
-    "seconds": 0.18853020668029785,
-    "words": 37
-   },
-   {
-    "found": [
-     "/block/hit"
-    ],
-    "missed": [],
-    "extra": [],
-    "exact": true,
-    "warned": false,
-    "requests": 105,
-    "seconds": 0.20522022247314453,
+    "seconds": 0.23404979705810547,
     "words": 37
    }
   ]
@@ -3647,7 +3647,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.15549707412719727,
+    "seconds": 0.1501312255859375,
     "words": 37
    },
    {
@@ -3659,7 +3659,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.15446090698242188,
+    "seconds": 0.18155217170715332,
     "words": 37
    },
    {
@@ -3671,7 +3671,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.10364222526550293,
+    "seconds": 0.17182493209838867,
     "words": 37
    },
    {
@@ -3683,7 +3683,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.12793850898742676,
+    "seconds": 0.17045879364013672,
     "words": 37
    },
    {
@@ -3695,7 +3695,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.17116975784301758,
+    "seconds": 0.1669294834136963,
     "words": 37
    }
   ]
@@ -3916,7 +3916,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.9970948696136475,
+    "seconds": 1.234776496887207,
     "words": 5002
    },
    {
@@ -3929,7 +3929,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 2.22991681098938,
+    "seconds": 1.6204633712768555,
     "words": 5002
    },
    {
@@ -3942,7 +3942,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.6448554992675781,
+    "seconds": 1.441535472869873,
     "words": 5002
    },
    {
@@ -3955,7 +3955,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 2.1259868144989014,
+    "seconds": 1.2394518852233887,
     "words": 5002
    },
    {
@@ -3968,7 +3968,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.947711706161499,
+    "seconds": 1.601046085357666,
     "words": 5002
    }
   ]
