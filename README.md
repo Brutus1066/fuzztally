@@ -16,7 +16,7 @@ Real output from two runs against the local test server used for the benchmarks 
 cargo install fuzztally
 ```
 
-or download a binary for Windows, Linux or macOS from the GitHub releases page.
+or download a binary from the GitHub releases page: Windows (x64), Linux (x64, a static x64 build that runs on any distribution, arm64) and macOS (Apple silicon, Intel). Each release has a `SHA256SUMS.txt` and build attestations (`gh attestation verify FILE -R Brutus1066/fuzztally`).
 
 ## Usage
 
@@ -26,7 +26,11 @@ The marker word is `TALLY`. Put it where the word should go: the URL, the method
 fuzztally -u https://site.test/TALLY -w words.txt
 fuzztally -u https://site.test/ -H "X-Forwarded-Host: TALLY" -w hosts.txt
 fuzztally -u https://site.test/login -X POST -d "user=TALLY&pass=x" -w users.txt
+fuzztally -u https://site.test/admin -X TALLY -w methods.txt          # which methods a page takes
+fuzztally -u "https://site.test/search?TALLY=1" -w params.txt         # which parameters change the page
 ```
+
+The same checks apply wherever the marker is. With the marker in the method, random method names show what the site does with a method it does not know (often 405), and only the methods that answer differently are reported. With the marker as a parameter name, random names show the page as it is without one, and only the parameters that change it are reported.
 
 Several wordlists get a name each, and you choose how they combine:
 
@@ -42,16 +46,23 @@ Other things you can do:
 | | |
 |---|---|
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
+| `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
+| `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
+| `-x URL` | send every request through a proxy: `http://`, `https://`, `socks5://` or `socks5h://` |
+| `--replay-proxy URL` | after the scan, send each hit once through a proxy, so Burp or ZAP gets only the hits |
+| `-k` | accept any TLS certificate, as an intercepting proxy needs |
 | `--match`, `--filter` | show or hide hits with an expression: `--filter 'status = 403 and size = 243'` |
 | `--mc --fc --fs --fw --fl --fr` | the usual short forms: status, size, word and line counts, body regex |
 | `-o hits.json` | write results as JSON, CSV or Markdown (by extension, or `--format`) |
 | `--explain` | list the kinds of not-found page it learned |
-| `--resume FILE` | finish the words an earlier scan left over |
+| `--resume FILE` | finish what an earlier scan left over, `--recursion` and `--backups` included |
 | `-t`, `--timeout`, `--retries` | threads (20), seconds per reply (10), retry rounds (3) |
 
 Filter fields: `status`, `size`, `words`, `lines`, `type`, `title`, `redirect`, `body`, `word`. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets. Hidden hits are still counted, and the summary says how many.
 
-Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`.
+Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped.
+
+Words added by `--target-words` are scanned and counted like your own, and kept in the resume file, so a resumed scan uses the same words. Old-copy names are counted too, and the summary says how many there were. Proxy settings in the environment (`HTTP_PROXY` and the like) are not used: requests go where the URL says, or through `-x`.
 
 ## How it decides
 
@@ -91,9 +102,11 @@ What this does and does not show:
 
 Run it yourself: `cargo build --release --example ground_truth && cargo build --release`, then `python benchmarks/run.py --ffuf PATH --ferox PATH`. Results are in `benchmarks/RESULTS.md`.
 
-## Not in 0.1
+## Limits
 
-`--resume` together with `--recursion`, proxy support (`-x`, `--replay-proxy`), wordlists built from the target, old-copy variants of found files (`.bak`, `~`), HTTP method discovery, parameter discovery.
+- `--target-words` reads the page being scanned, `robots.txt` and the sitemaps once, before the scan. It does not read pages found during the scan, or JavaScript files.
+- `--recursion` needs the marker at the very end of the URL, and `--backups` needs it in the path; both work with one wordlist.
+- There is no login handling. Pass cookies or tokens with `-H`.
 
 ## Licence
 

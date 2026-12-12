@@ -1,8 +1,9 @@
 use clap::Parser;
-use fuzztally::engine::{Options, Outcome};
+use fuzztally::engine::{self, Options, Outcome};
 use fuzztally::output::{self, Format, Record, Summary};
-use fuzztally::run::{self, FolderReport, Recursion};
-use fuzztally::{cli::Args, prepare::prepare, resume};
+use fuzztally::resume::{Saved, SavedJob, State};
+use fuzztally::run::{self, FolderReport, JobKind, Recursion, Start};
+use fuzztally::{cli::Args, harvest, prepare::prepare, resume};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -42,8 +43,11 @@ fn label(url_has_marker: bool, r: &fuzztally::engine::WordResult) -> String {
 
 fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool) {
     if show_header {
-        let t = f.report.tally();
-        println!("{}  ({} words)", f.url, thousands(t.words as u64));
+        let n = thousands(f.report.tally().words as u64);
+        match f.kind {
+            JobKind::Folder => println!("{}  ({n} words)", f.url),
+            JobKind::Copies => println!("{}  (old copies of the files found, {n} names)", f.url),
+        }
     }
     let hits: Vec<_> = f.shown_hits().collect();
     let width = hits.iter().map(|(r, _)| label(url_has_marker, r).chars().count()).max().unwrap_or(0).min(60);
@@ -89,6 +93,33 @@ fn explain(f: &FolderReport) {
     eprintln!("  a word is reported when its reply matches none of these, and is the same on a second request");
 }
 
+/// The settings that decide which jobs a scan has, for the resume file's plan id. Empty
+/// for a plain scan, so 0.1 resume files still match.
+fn resume_extra(a: &Args) -> String {
+    let mut e = String::new();
+    if a.recursion {
+        e.push_str(&format!("recursion {} {:?};", a.recursion_depth, a.recursion_status));
+    }
+    if a.backups {
+        e.push_str("backups;");
+    }
+    if a.target_words {
+        e.push_str("target-words;");
+    }
+    if a.recursion || a.backups {
+        // the filters decide which hits are entered as folders or get old-copy checks
+        e.push_str(&format!(
+            "filters {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?};",
+            a.match_expr, a.filter_expr, a.mc, a.fc, a.fs, a.fw, a.fl, a.fr
+        ));
+    }
+    e
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n as u64), if n == 1 { one } else { many })
+}
+
 fn main() -> ExitCode {
     // clap exits with 2 on a usage error, which here means "words left unfinished".
     // Usage errors exit with 1 instead; --help and --version still exit with 0.
@@ -99,7 +130,7 @@ fn main() -> ExitCode {
             return ExitCode::from(if e.use_stderr() { 1 } else { 0 });
         }
     };
-    let plan = match prepare(&args) {
+    let mut plan = match prepare(&args) {
         Ok(p) => p,
         Err(e) => return fail(e),
     };
@@ -120,6 +151,9 @@ fn main() -> ExitCode {
     }
 
     if args.dry_run {
+        if args.target_words {
+            eprintln!("note: --target-words reads nothing with --dry-run, which sends nothing");
+        }
         let names: Vec<&str> = plan.specs.iter().map(|s| s.name.as_str()).collect();
         println!("{} requests, markers: {}", thousands(plan.total as u64), names.join(", "));
         for n in 0..plan.total.min(args.show) {
@@ -138,44 +172,113 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let resume_path = args.resume.clone().unwrap_or_else(|| "fuzztally.resume".into());
-    let only = match &args.resume {
-        Some(path) => match resume::read(path, &plan) {
-            Ok(p) => {
-                eprintln!("resuming: {} words left from {path}", p.len());
-                Some(p)
-            }
-            Err(e) => return fail(e),
-        },
-        None => None,
-    };
-    let plan_id = resume::plan_id(&plan);
-    let total = plan.total;
-    let target = plan.template.url.clone();
-    let url_has_marker = plan.specs.iter().any(|s| target.contains(&s.name));
-    let show_headers = recursion.is_some();
-
-    let started = Instant::now();
     let opts = Options {
         concurrency: args.threads,
         timeout: Duration::from_secs(args.timeout),
         retries: args.retries,
         batch: args.batch,
+        proxy: args.proxy.clone(),
+        insecure: args.insecure,
         ..Options::default()
     };
+    // a bad proxy is an error before anything is sent
+    if let Err(e) = engine::build_client(&opts, opts.proxy.as_deref()) {
+        return fail(e);
+    }
+    if let Some(rp) = &args.replay_proxy
+        && let Err(e) = engine::build_client(&opts, Some(rp))
+    {
+        return fail(format!("--replay-proxy: {e}"));
+    }
+
+    let extra = resume_extra(&args);
+    let plan_id = resume::plan_id(&plan, &extra);
+    let resume_path = args.resume.clone().unwrap_or_else(|| "fuzztally.resume".into());
+    let saved: Option<Saved> = match &args.resume {
+        Some(path) => match resume::read(path, &plan, &extra) {
+            Ok(s) => Some(s),
+            Err(e) => return fail(e),
+        },
+        None => None,
+    };
+
+    let started = Instant::now();
+    let mut setup_requests = 0;
+    let added: Vec<String> = match &saved {
+        Some(s) => s.added.clone(),
+        None if args.target_words => {
+            let list = plan.path_list().expect("checked by prepare");
+            let page = plan.folder_url(list);
+            // headers with a marker in them are part of the scan, not of reading the site
+            let headers: Vec<(String, String)> = plan
+                .template
+                .headers
+                .iter()
+                .filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name)))
+                .cloned()
+                .collect();
+            match harvest::collect_blocking(&page, &headers, &opts, &plan.lists[list].words) {
+                Ok(h) => {
+                    setup_requests = h.requests;
+                    let from: Vec<String> = h.sources.iter().map(|(src, n)| format!("{n} from {src}")).collect();
+                    eprintln!("note: --target-words added {}: {}", plural(h.words.len(), "word", "words"), from.join(", "));
+                    for (src, why) in &h.skipped {
+                        eprintln!("note: --target-words could not read {src} ({why})");
+                    }
+                    h.words
+                }
+                Err(e) => return fail(format!("--target-words: {e}")),
+            }
+        }
+        None => vec![],
+    };
+    if !added.is_empty()
+        && let Err(e) = plan.add_words(plan.path_list().expect("checked by prepare"), &added)
+    {
+        return fail(e);
+    }
+    let total = plan.total;
+
+    let (start, carried): (Start, Vec<SavedJob>) = match &saved {
+        Some(s) => {
+            let jobs: Vec<_> = s.jobs.iter().filter_map(SavedJob::to_job).collect();
+            let done: Vec<SavedJob> = s.jobs.iter().filter(|j| j.state == State::Done).cloned().collect();
+            let left: usize = s.jobs.iter().map(|j| j.left(total)).sum();
+            let mut line = format!(
+                "resuming from {resume_path}: {} left in {}",
+                plural(left, "word", "words"),
+                plural(jobs.len(), "job", "jobs")
+            );
+            if !done.is_empty() {
+                line.push_str(&format!(
+                    "; {} finished earlier and not repeated (their hits were shown then)",
+                    plural(done.len(), "job", "jobs")
+                ));
+            }
+            eprintln!("{line}");
+            (Start { jobs, done: done.iter().map(|j| (j.kind, j.url.clone())).collect() }, done)
+        }
+        None => (Start::fresh(&plan), vec![]),
+    };
+
+    let target = plan.template.url.clone();
+    let url_has_marker = plan.specs.iter().any(|s| target.contains(&s.name));
+    let show_headers = recursion.is_some() || args.backups;
     let mut on_folder = |f: &FolderReport| {
         for w in &f.report.warnings {
             eprintln!("note: {w}");
         }
         print_folder(f, url_has_marker, show_headers);
     };
-    let run = match run::run(plan, &opts, &filter, recursion.as_ref(), only, &mut on_folder) {
+    let run = match run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, start, &mut on_folder) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
 
     // Totals over every folder.
-    let mut sum = Summary { target: target.clone(), folders: run.folders.len(), ..Summary::default() };
+    let folder_jobs = run.folders.iter().filter(|f| f.kind == JobKind::Folder).count();
+    let mut sum = Summary { target: target.clone(), folders: folder_jobs, requests: setup_requests, ..Summary::default() };
+    let mut copy_names = 0;
     let mut kinds = 0;
     let mut retried = 0;
     let mut stopped: Option<String> = None;
@@ -191,6 +294,9 @@ fn main() -> ExitCode {
         sum.unanswered += t.unanswered;
         sum.not_tried += t.not_tried;
         sum.requests += f.report.requests;
+        if f.kind == JobKind::Copies {
+            copy_names += t.words;
+        }
         kinds += t.kinds;
         retried += t.retried;
         stopped = stopped.or_else(|| f.report.stopped.clone());
@@ -231,22 +337,43 @@ fn main() -> ExitCode {
     if sum.hidden_by_filters > 0 {
         line.push_str(&format!("; {} hidden by your filters", sum.hidden_by_filters));
     }
-    if run.folders.len() > 1 {
-        line.push_str(&format!("; {} folders", run.folders.len()));
+    if folder_jobs > 1 {
+        line.push_str(&format!("; {folder_jobs} folders"));
+    }
+    if copy_names > 0 {
+        line.push_str(&format!("; {} of the words were old-copy names", thousands(copy_names as u64)));
     }
     line.push_str(&format!("  ({} requests, {:.1} s)", thousands(sum.requests), started.elapsed().as_secs_f64()));
     println!("{line}");
     if let Some(why) = &stopped {
         eprintln!("stopped: {why}");
     }
-    for url in &run.not_scanned {
-        eprintln!("not scanned (the scan stopped first): {url}");
+    for j in &run.not_scanned {
+        let what = if j.kind == JobKind::Copies { "old-copy check not done" } else { "folder not scanned" };
+        eprintln!("{what} (the scan stopped first): {}", j.url);
     }
     if args.explain {
         run.folders.iter().for_each(explain);
     }
 
     let mut code = ExitCode::SUCCESS;
+
+    if let Some(rp) = &args.replay_proxy {
+        let hits: Vec<_> = run.folders.iter().flat_map(|f| f.shown_hits().map(|(r, _)| r.request.clone())).collect();
+        if hits.is_empty() {
+            eprintln!("replay: no hits to send to {rp}");
+        } else {
+            match engine::replay_blocking(&hits, &opts, rp) {
+                Ok(failed) => {
+                    eprintln!("replay: sent {} of {} to {rp}", hits.len() - failed.len(), plural(hits.len(), "hit", "hits"));
+                    for (url, why) in &failed {
+                        eprintln!("replay failed: {url} ({why})");
+                    }
+                }
+                Err(e) => eprintln!("replay: {e}"),
+            }
+        }
+    }
 
     if let Some(path) = &args.output {
         let format = args.format.or_else(|| Format::from_path(path)).unwrap_or(Format::Json);
@@ -259,7 +386,20 @@ fn main() -> ExitCode {
         }
     }
 
-    let unfinished = sum.unanswered + sum.unstable + sum.not_tried > 0 || !run.not_scanned.is_empty();
+    // Every job, in the order a resume needs: the URL given first.
+    let mut jobs: Vec<SavedJob> = carried;
+    for f in &run.folders {
+        let pending = f.report.pending();
+        let state = if pending.is_empty() { State::Done } else { State::Part(pending) };
+        jobs.push(SavedJob { kind: f.kind, depth: f.depth, url: f.url.clone(), state, words: f.words.clone() });
+    }
+    for j in &run.not_scanned {
+        let state = j.only.clone().map_or(State::Todo, State::Part);
+        jobs.push(SavedJob { kind: j.kind, depth: j.depth, url: j.url.clone(), state, words: j.words.clone() });
+    }
+    jobs.sort_by_key(|j| !(j.kind == JobKind::Folder && j.depth == 0 && j.url == target));
+
+    let unfinished = jobs.iter().any(|j| j.state != State::Done);
     if !unfinished {
         if args.resume.is_some() && std::fs::remove_file(&resume_path).is_ok() {
             eprintln!("every word has an answer now; removed {resume_path}");
@@ -277,19 +417,16 @@ fn main() -> ExitCode {
             }
         }
     }
-    if recursion.is_some() {
-        eprintln!("unanswered words are listed above; resume files are not written with --recursion yet");
-    } else if let Some(f) = run.folders.first() {
-        let pending = f.report.pending();
-        match resume::write(&resume_path, &plan_id, total, &pending) {
-            Ok(()) => eprintln!(
-                "{} words still to do, saved to {resume_path}; run the same command with --resume {resume_path} to finish them",
-                pending.len()
-            ),
-            Err(e) => {
-                eprintln!("error: could not write {resume_path}: {e}");
-                return ExitCode::from(1);
-            }
+    let left: usize = jobs.iter().map(|j| j.left(total)).sum();
+    let saved = Saved { added, jobs };
+    match resume::write(&resume_path, &plan_id, total, &saved) {
+        Ok(()) => eprintln!(
+            "{} still to do, saved to {resume_path}; run the same command with --resume {resume_path} to finish them",
+            plural(left, "word", "words")
+        ),
+        Err(e) => {
+            eprintln!("error: could not write {resume_path}: {e}");
+            return ExitCode::from(1);
         }
     }
     if matches!(code, ExitCode::SUCCESS) { ExitCode::from(2) } else { code }

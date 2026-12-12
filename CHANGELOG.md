@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- `--resume` now works with `--recursion`. The resume file records every folder: done, partly done (with the words still to do), or not started. A resumed scan does only what is left, and scans the folders it finds on the way. Resume files written by 0.1 still work.
+- `--target-words` adds the words the site names itself: every part of every same-site path in `robots.txt`, the sitemaps (including those it lists) and the links on the page being scanned. They are scanned and counted like your own words, and kept in the resume file.
+- `--backups` looks for old copies of every file found, in the same folder: `NAME.bak`, `NAME.old`, `NAME.orig`, `NAME.save`, `NAME.tmp`, `NAME.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak` and `STEM.old` for names with an extension. The check is a scan of its own, with its own calibration, so a site that answers `.bak` names differently does not cause false hits.
+- `-x` sends every request through a proxy (`http://`, `https://`, `socks5://`, `socks5h://`). `--replay-proxy` sends each hit shown, once, through a proxy after the scan. `-k` accepts any TLS certificate.
+- Proxy settings in the environment (`HTTP_PROXY` and the like) are no longer used. 0.1 used them without saying so; now requests go where the URL says, or through `-x`.
+- The README shows method and parameter discovery (the marker in `-X` or as a parameter name), tested against the test server.
+- New binaries: Linux x64 static (musl), Linux arm64 and macOS Intel, next to Windows x64, Linux x64 and macOS Apple silicon. Every binary is checked to run and to report its version before it is packaged.
+- The test server has new folders for these features, and a tiny HTTP proxy, SOCKS5 proxy and HTTPS server for the tests.
+
 ## 0.1.0
 
 First release.
@@ -15,5 +26,3 @@ First release.
 - `-o` writes JSON, CSV or Markdown. CSV cells that start with `=`, `+`, `-` or `@` are quoted so spreadsheets do not run them.
 - `--explain` lists the not-found kinds that were learned.
 - `--dry-run` prints the requests without sending them.
-
-Not in this release: `--resume` together with `--recursion`, proxy support (`-x`, `--replay-proxy`), wordlists built from the target, old-copy variants of found files, HTTP method discovery.

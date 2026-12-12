@@ -3,6 +3,7 @@ pub mod cluster;
 pub mod engine;
 pub mod filter;
 pub mod fingerprint;
+pub mod harvest;
 pub mod marker;
 pub mod normalize;
 pub mod output;

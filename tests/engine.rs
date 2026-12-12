@@ -84,10 +84,11 @@ fn wildcard_folder_reports_nothing() {
 
 #[test]
 fn plain_404_site() {
-    // the default route: plain 404 everywhere, the home page is the only real thing
+    // the root: plain 404 everywhere except the home page and robots.txt, which is one
+    // of the decoy words and really exists here
     let s = Server::start(Config::default());
     let (r, _d) = scan_folder(&s, "/", &[]);
-    assert_eq!(found_paths(&r), Vec::<String>::new());
+    assert_eq!(found_paths(&r), vec!["/robots.txt".to_string()]);
 }
 
 #[test]
@@ -198,7 +199,8 @@ fn run_rec(s: &Server, words: &[&str], extra: &[&str], depth: usize) -> (run::Ru
     let rec = Recursion { max_depth: depth, status_ranges: args.recursion_ranges().unwrap() };
     let opts = Options { concurrency: 8, ..Options::default() };
     let filter = args.build_filter().unwrap();
-    let r = run::run(plan, &opts, &filter, Some(&rec), None, &mut |_| {}).unwrap();
+    let start = run::Start::fresh(&plan);
+    let r = run::run(&plan, &opts, &filter, Some(&rec), false, start, &mut |_| {}).unwrap();
     (r, d)
 }
 
@@ -273,7 +275,8 @@ fn filter_expressions_hide_but_account_for_hits() {
     let args = Args::parse_from(["fuzztally", "-u", &url, "-w", p.to_str().unwrap(), "--filter", "status = 301"]);
     let f: Filter = args.build_filter().unwrap();
     let plan = prepare(&args).unwrap();
-    let r = run::run(plan, &Options::default(), &f, None, None, &mut |_| {}).unwrap();
+    let start = run::Start::fresh(&plan);
+    let r = run::run(&plan, &Options::default(), &f, None, false, start, &mut |_| {}).unwrap();
     assert_eq!(r.folders[0].shown.len(), 0);
     assert_eq!(r.folders[0].hidden, 1);
     assert_eq!(r.folders[0].report.tally().found, 1, "still counted as found");

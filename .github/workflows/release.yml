@@ -1,12 +1,13 @@
 name: release
 
-# Push a tag like v0.1.0 to build binaries for Windows, Linux and macOS, attest them,
-# and attach them to a GitHub release. Publishing to crates.io is done by hand with
-# `cargo publish`.
+# Push a tag like v0.2.0 to build binaries, attest them, and attach them to a GitHub
+# release. Run it by hand (workflow_dispatch) to build and check every binary without
+# making a release. Publishing to crates.io is done by hand with `cargo publish`.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,17 +18,43 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip, exe: fuzztally.exe }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: tar.gz, exe: fuzztally }
-          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz, exe: fuzztally }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip, exe: fuzztally.exe, test: true }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: tar.gz, exe: fuzztally, test: true }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, ext: tar.gz, exe: fuzztally, test: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, ext: tar.gz, exe: fuzztally, test: true }
+          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz, exe: fuzztally, test: true }
+          # built on Apple silicon for Intel Macs; run under Rosetta below
+          - { os: macos-latest, target: x86_64-apple-darwin, ext: tar.gz, exe: fuzztally, test: false }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo test --release
+      - name: musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test
+        if: matrix.test
+        run: cargo test --release --target ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
+      - name: Check the binary
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          case "${{ matrix.target }}" in
+            x86_64-apple-darwin)
+              softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+              out=$(arch -x86_64 "$bin" --version) ;;
+            *) out=$("$bin" --version) ;;
+          esac
+          want="fuzztally $(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
+          echo "$out"
+          [ "$out" = "$want" ] || { echo "expected '$want'"; exit 1; }
+          if command -v file > /dev/null; then file "$bin"; fi
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            file "$bin" | grep -Eq "static(ally|-pie) linked" || { echo "not a static binary"; exit 1; }
+          fi
       - name: Package
         shell: bash
         run: |
@@ -46,6 +73,7 @@ jobs:
           path: ${{ env.ASSET }}
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:

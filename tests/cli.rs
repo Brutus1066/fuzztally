@@ -117,13 +117,13 @@ fn unanswered_words_go_to_a_resume_file() {
     assert_eq!(code, 2, "{out}{err}");
     assert!(out.contains("2 words: 0 found, 0 not found (0 kinds), 2 unanswered"), "{out}");
     let saved = std::fs::read_to_string(d.path().join("fuzztally.resume")).unwrap();
-    assert!(saved.starts_with("fuzztally resume 1\n"));
-    assert!(saved.contains("pending 0 1"));
+    assert!(saved.starts_with("fuzztally resume 2\n"), "{saved}");
+    assert!(saved.contains(&format!("job folder 0 part {url}\npending 0 1\n")), "{saved}");
 
     // resuming reads the file and tries the same two words
     let (code, _, err) = run_in(d.path(), &["-u", url, "-w", &w, "--retries", "0", "--timeout", "2", "--resume", "fuzztally.resume"]);
     assert_eq!(code, 2);
-    assert!(err.contains("resuming: 2 words left"), "{err}");
+    assert!(err.contains("resuming from fuzztally.resume: 2 words left in 1 job"), "{err}");
 
     // a different scan cannot use it
     let (code, _, err) = run_in(d.path(), &["-u", "http://127.0.0.1:9/x/TALLY", "-w", &w, "--resume", "fuzztally.resume"]);
@@ -238,9 +238,6 @@ fn recursion_needs_the_marker_at_the_end_and_one_list() {
     let (code, _, err) = run(&["-u", "http://127.0.0.1:9/PATH.EXT", "-w", &format!("{w}:PATH"), "-w", &format!("{w2}:EXT"), "--recursion", "--dry-run"]);
     assert_eq!(code, 1);
     assert!(err.contains("one wordlist"), "{err}");
-    let (code, _, err) = run(&["-u", "http://127.0.0.1:9/TALLY", "-w", &w, "--recursion", "--resume", "x", "--dry-run"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("--resume cannot be combined"), "{err}");
 }
 
 #[test]

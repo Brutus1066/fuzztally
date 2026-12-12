@@ -1,0 +1,340 @@
+//! Words found on the target itself, for `--target-words`: every part of every same-site
+//! path named in robots.txt, in the sitemaps, and in the links of the page being scanned.
+//!
+//! The words are collected once, before the scan, and added to the end of the wordlist,
+//! so they are scanned and accounted for like every other word. A resume file keeps them,
+//! so a resumed scan uses the same words even if the site has changed.
+
+use crate::engine::{Options, build_client, describe};
+use regex::Regex;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+/// Where words came from, and how many new ones each source gave.
+#[derive(Debug, Default)]
+pub struct Harvest {
+    pub words: Vec<String>,
+    /// (source, new words) for each source that answered.
+    pub sources: Vec<(String, usize)>,
+    /// (source, reason) for each source that gave nothing to read.
+    pub skipped: Vec<(String, String)>,
+    /// Requests sent, redirects included.
+    pub requests: u64,
+}
+
+/// At most this many sitemaps are read, the default one included.
+const MAX_SITEMAPS: usize = 5;
+/// Same-site redirects followed when reading a source.
+const MAX_REDIRECTS: usize = 3;
+const MAX_WORD: usize = 100;
+
+static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap()
+});
+static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<loc>\s*(.*?)\s*</loc>").unwrap());
+
+/// Link targets in HTML: the values of href, src and action attributes.
+pub fn html_links(body: &str) -> Vec<String> {
+    ATTR.captures_iter(body)
+        .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)))
+        .map(|m| m.as_str().replace("&amp;", "&"))
+        .collect()
+}
+
+/// robots.txt: the paths of Allow and Disallow lines, and the Sitemap URLs.
+pub fn robots(body: &str) -> (Vec<String>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut sitemaps = Vec::new();
+    for line in body.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "allow" | "disallow" => paths.push(value.to_string()),
+            "sitemap" => sitemaps.push(value.to_string()),
+            _ => {}
+        }
+    }
+    (paths, sitemaps)
+}
+
+/// The `<loc>` URLs of a sitemap (or sitemap index).
+pub fn sitemap_locs(body: &str) -> Vec<String> {
+    LOC.captures_iter(body).map(|c| c[1].replace("&amp;", "&")).collect()
+}
+
+/// `https://host:port` of a URL, with the scheme and host in lower case.
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    Some(format!("{}://{}", scheme.to_ascii_lowercase(), rest[..end].to_ascii_lowercase()))
+}
+
+/// Removes `.` and `..` parts of a path that starts with `/`.
+fn clean_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let trailing = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    let mut out = format!("/{}", parts.join("/"));
+    if trailing && out != "/" {
+        out.push('/');
+    }
+    out
+}
+
+/// The absolute URL a link on `page` points to, without query or fragment, if it is on
+/// the same site. Links to other sites, and `mailto:`, `javascript:` and the like, give
+/// `None`.
+pub fn resolve(page: &str, link: &str) -> Option<String> {
+    let link = link.trim();
+    let link = link.split(['#', '?']).next().unwrap_or("");
+    if link.is_empty() {
+        return None;
+    }
+    let base = origin(page)?;
+    let scheme = &base[..base.find("://")?];
+    let absolute = if link.starts_with("//") {
+        format!("{scheme}:{link}")
+    } else if link.contains("://") {
+        link.to_string()
+    } else if link.contains(':') && !link.starts_with('/') && link.find(':') < link.find('/').or(Some(usize::MAX)) {
+        // mailto:, javascript:, data:, tel: ...
+        return None;
+    } else if link.starts_with('/') {
+        format!("{base}{link}")
+    } else {
+        let page_path = page.split(['?', '#']).next().unwrap_or("");
+        let page_path = &page_path[base.len().min(page_path.len())..];
+        let dir = match page_path.rfind('/') {
+            Some(i) => &page_path[..=i],
+            None => "/",
+        };
+        format!("{base}{dir}{link}")
+    };
+    if origin(&absolute)? != base {
+        return None;
+    }
+    let path = &absolute[base.len()..];
+    Some(format!("{base}{}", clean_path(if path.is_empty() { "/" } else { path })))
+}
+
+/// The usable words in a path: each part between slashes. Robots wildcards (`*`) make a
+/// part unusable; a trailing `$` (end-of-path in robots.txt) is dropped.
+pub fn path_words(path: &str) -> Vec<String> {
+    path.split('/')
+        .map(|p| p.strip_suffix('$').unwrap_or(p))
+        .filter(|p| {
+            !p.is_empty()
+                && *p != "."
+                && *p != ".."
+                && p.len() <= MAX_WORD
+                && !p.contains('*')
+                && !p.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Adds the words of each same-site URL to `out`, skipping `known` words. Returns how
+/// many were new.
+fn add_from(urls: &[String], page: &str, known: &mut HashSet<String>, out: &mut Vec<String>) -> usize {
+    let before = out.len();
+    for u in urls {
+        let Some(abs) = resolve(page, u) else { continue };
+        let path = &abs[origin(&abs).map_or(0, |o| o.len())..];
+        for w in path_words(path) {
+            if known.insert(w.clone()) {
+                out.push(w);
+            }
+        }
+    }
+    out.len() - before
+}
+
+struct Fetched {
+    url: String,
+    body: String,
+}
+
+/// GET with the user's headers, following same-site redirects. Only a 200 is read.
+async fn fetch(client: &reqwest::Client, url: &str, headers: &[(String, String)], max_body: usize, sent: &mut u64) -> Result<Fetched, String> {
+    let mut url = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        *sent += 1;
+        let mut b = client.get(&url);
+        for (k, v) in headers {
+            b = b.header(k, v);
+        }
+        let mut resp = b.send().await.map_err(|e| describe(&e))?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            let loc = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+            url = resolve(&url, loc).ok_or_else(|| format!("HTTP {status} to another site"))?;
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("HTTP {status}"));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
+            body.extend_from_slice(&chunk[..chunk.len().min(max_body - body.len())]);
+            if body.len() >= max_body {
+                break;
+            }
+        }
+        return Ok(Fetched { url, body: String::from_utf8_lossy(&body).into_owned() });
+    }
+    Err("too many redirects".into())
+}
+
+/// Reads the page at `page_url`, robots.txt and the sitemaps of its site, and returns
+/// the words they name that are not in `known` yet.
+pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
+    let client = build_client(opts, opts.proxy.as_deref())?;
+    let base = origin(page_url).ok_or_else(|| format!("'{page_url}' is not a URL"))?;
+    let mut known: HashSet<String> = known.iter().cloned().collect();
+    let mut h = Harvest::default();
+    let mut words = Vec::new();
+
+    match fetch(&client, page_url, headers, opts.max_body, &mut h.requests).await {
+        Ok(f) => {
+            let n = add_from(&html_links(&f.body), &f.url, &mut known, &mut words);
+            h.sources.push((format!("links on {page_url}"), n));
+        }
+        Err(e) => h.skipped.push((page_url.to_string(), e)),
+    }
+
+    let robots_url = format!("{base}/robots.txt");
+    let mut sitemaps = vec![format!("{base}/sitemap.xml")];
+    match fetch(&client, &robots_url, headers, opts.max_body, &mut h.requests).await {
+        Ok(f) => {
+            let (paths, named) = robots(&f.body);
+            let mut n = add_from(&paths, &f.url, &mut known, &mut words);
+            // the sitemap file names are words too, and the sitemaps are read below
+            n += add_from(&named, &f.url, &mut known, &mut words);
+            for s in named {
+                if let Some(abs) = resolve(&f.url, &s)
+                    && !sitemaps.contains(&abs)
+                {
+                    sitemaps.push(abs);
+                }
+            }
+            h.sources.push(("robots.txt".into(), n));
+        }
+        Err(e) => h.skipped.push(("robots.txt".into(), e)),
+    }
+
+    let mut read = 0;
+    let mut i = 0;
+    while i < sitemaps.len() && read < MAX_SITEMAPS {
+        let url = sitemaps[i].clone();
+        i += 1;
+        let name = url[base.len()..].to_string();
+        match fetch(&client, &url, headers, opts.max_body, &mut h.requests).await {
+            Ok(f) => {
+                read += 1;
+                let locs = sitemap_locs(&f.body);
+                // a sitemap index lists more sitemaps
+                for l in &locs {
+                    if l.to_ascii_lowercase().ends_with(".xml")
+                        && let Some(abs) = resolve(&f.url, l)
+                        && !sitemaps.contains(&abs)
+                    {
+                        sitemaps.push(abs);
+                    }
+                }
+                let n = add_from(&locs, &f.url, &mut known, &mut words);
+                h.sources.push((name, n));
+            }
+            Err(e) => h.skipped.push((name, e)),
+        }
+    }
+    h.words = words;
+    Ok(h)
+}
+
+pub fn collect_blocking(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(collect(page_url, headers, opts, known))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_from_html() {
+        let html = r#"<a href="/a">x</a> <img src='b.png'> <form action=/c?x=1> <A HREF="d&amp;e">
+            <link rel=stylesheet href=s.css>"#;
+        assert_eq!(html_links(html), vec!["/a", "b.png", "/c?x=1", "d&e", "s.css"]);
+    }
+
+    #[test]
+    fn robots_lines() {
+        let txt = "User-agent: *\nDisallow: /admin/ # private\nAllow: /pub\nDisallow:\nSITEMAP: https://h/s.xml\nCrawl-delay: 5\n";
+        let (paths, maps) = robots(txt);
+        assert_eq!(paths, vec!["/admin/", "/pub"]);
+        assert_eq!(maps, vec!["https://h/s.xml"]);
+    }
+
+    #[test]
+    fn sitemap_entries() {
+        let xml = "<urlset><url><loc> https://h/a?x=1&amp;y=2 </loc></url><url><LOC>https://h/b</LOC></url></urlset>";
+        assert_eq!(sitemap_locs(xml), vec!["https://h/a?x=1&y=2", "https://h/b"]);
+    }
+
+    #[test]
+    fn resolving_links() {
+        let page = "https://h.test/shop/list?p=2";
+        assert_eq!(resolve(page, "/a/b").as_deref(), Some("https://h.test/a/b"));
+        assert_eq!(resolve(page, "item?id=1#top").as_deref(), Some("https://h.test/shop/item"));
+        assert_eq!(resolve(page, "../img/x.png").as_deref(), Some("https://h.test/img/x.png"));
+        assert_eq!(resolve(page, "./sub/").as_deref(), Some("https://h.test/shop/sub/"));
+        assert_eq!(resolve(page, "//h.test/c").as_deref(), Some("https://h.test/c"));
+        assert_eq!(resolve(page, "HTTPS://H.TEST/d").as_deref(), Some("https://h.test/d"));
+        // other sites and non-web links give nothing
+        assert_eq!(resolve(page, "https://other.test/a"), None);
+        assert_eq!(resolve(page, "//other.test/a"), None);
+        assert_eq!(resolve(page, "mailto:a@h.test"), None);
+        assert_eq!(resolve(page, "javascript:void(0)"), None);
+        assert_eq!(resolve(page, "#top"), None);
+        // a colon later in a relative path is fine
+        assert_eq!(resolve(page, "a/b:c").as_deref(), Some("https://h.test/shop/a/b:c"));
+        // the port is part of the site
+        assert_eq!(resolve("http://h:81/", "http://h:82/x"), None);
+    }
+
+    #[test]
+    fn words_of_a_path() {
+        assert_eq!(path_words("/a/b.php/"), vec!["a", "b.php"]);
+        assert_eq!(path_words("/*.cgi$"), Vec::<String>::new());
+        assert_eq!(path_words("/old$"), vec!["old"]);
+        assert_eq!(path_words("/x/./../y"), vec!["x", "y"]);
+        assert_eq!(path_words(&format!("/{}", "a".repeat(101))), Vec::<String>::new());
+    }
+
+    #[test]
+    fn clean_paths() {
+        assert_eq!(clean_path("/a/./b/../c"), "/a/c");
+        assert_eq!(clean_path("/../../x"), "/x");
+        assert_eq!(clean_path("/a/b/"), "/a/b/");
+        assert_eq!(clean_path("/a/.."), "/");
+    }
+}

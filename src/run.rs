@@ -1,6 +1,9 @@
-//! Runs a scan folder by folder. Without recursion that is one folder. With recursion,
-//! every shown hit that is a folder gets its own scan, with its own calibration, so a
-//! not-found page learned for one folder never hides a real page in another.
+//! Runs a scan as a queue of jobs. Without recursion or `--backups` that is one job: the
+//! folder in the URL. With recursion, every shown hit that is a folder gets its own scan,
+//! with its own calibration, so a not-found page learned for one folder never hides a
+//! real page in another. With `--backups`, every shown file gets a second, small scan in
+//! its folder for old copies of it (`NAME.bak`, `NAME~`, ...), also with its own
+//! calibration, since many servers answer `.bak` or `~` names differently.
 //!
 //! Folders are found three ways: the URL ends in `/`, a redirect points to the same URL
 //! plus `/`, or the status is one the user listed with `--recursion-status`. A folder is
@@ -10,12 +13,64 @@
 use crate::engine::{Hit, Options, Report, WordResult, scan_blocking};
 use crate::filter::{Filter, View};
 use crate::prepare::Plan;
+use crate::wordlist::{Combos, Wordlist};
 use std::collections::{HashSet, VecDeque};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JobKind {
+    /// The wordlist in one folder.
+    Folder,
+    /// Old-copy names of the files found in one folder.
+    Copies,
+}
+
+impl JobKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            JobKind::Folder => "folder",
+            JobKind::Copies => "copies",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub kind: JobKind,
+    /// The template URL, e.g. `https://site.test/docs/TALLY`.
+    pub url: String,
+    pub depth: usize,
+    /// The words of a copies job. A folder job uses the plan's wordlist.
+    pub words: Option<Vec<String>>,
+    /// Only these word positions (when resuming a job that was partly done).
+    pub only: Option<Vec<usize>>,
+}
+
+impl Job {
+    pub fn folder(url: String, depth: usize) -> Job {
+        Job { kind: JobKind::Folder, url, depth, words: None, only: None }
+    }
+}
+
+/// Where a run starts: the jobs to do, and the jobs an earlier run already finished
+/// (so they are not done again if they are found again).
+pub struct Start {
+    pub jobs: Vec<Job>,
+    pub done: Vec<(JobKind, String)>,
+}
+
+impl Start {
+    pub fn fresh(plan: &Plan) -> Start {
+        Start { jobs: vec![Job::folder(plan.template.url.clone(), 0)], done: vec![] }
+    }
+}
+
 pub struct FolderReport {
+    pub kind: JobKind,
     /// The template URL scanned, e.g. `https://site.test/docs/TALLY`.
     pub url: String,
     pub depth: usize,
+    /// The words of a copies job.
+    pub words: Option<Vec<String>>,
     pub report: Report,
     /// Positions in `report.results` of hits that passed the filters.
     pub shown: Vec<usize>,
@@ -35,8 +90,8 @@ impl FolderReport {
 #[derive(Default)]
 pub struct Run {
     pub folders: Vec<FolderReport>,
-    /// Folders found but not scanned because the scan stopped first.
-    pub not_scanned: Vec<String>,
+    /// Jobs found but not started because the scan stopped first.
+    pub not_scanned: Vec<Job>,
 }
 
 pub struct Recursion {
@@ -89,40 +144,114 @@ pub fn folder_of(r: &WordResult, h: &Hit, status_ranges: &[(u16, u16)]) -> Optio
     status_ranges.iter().any(|&(a, b)| (a..=b).contains(&h.status)).then_some(with_slash)
 }
 
-fn plan_for(plan: &Plan, url: String) -> Plan {
+/// Old-copy names tried for a file found as `name`: editor backups, swap files and the
+/// usual manual copies.
+pub fn copy_names(name: &str) -> Vec<String> {
+    let mut v = vec![
+        format!("{name}.bak"),
+        format!("{name}.old"),
+        format!("{name}.orig"),
+        format!("{name}.save"),
+        format!("{name}.tmp"),
+        format!("{name}~"),
+        format!("{name}.swp"),
+        format!(".{name}.swp"),
+    ];
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && !ext.is_empty()
+    {
+        v.push(format!("{stem}.bak"));
+        v.push(format!("{stem}.old"));
+    }
+    v
+}
+
+/// The folder (ending in `/`) and file name of a hit's URL, if it names a file.
+pub fn split_file(url: &str) -> Option<(&str, &str)> {
+    let base = url.split(['?', '#']).next().unwrap_or("");
+    let after_host = base.split_once("://")?.1;
+    if !after_host.contains('/') {
+        return None;
+    }
+    let i = base.rfind('/')?;
+    let name = &base[i + 1..];
+    (!name.is_empty()).then(|| (&base[..=i], name))
+}
+
+/// The plan for one job: the same request, aimed at the job's URL, with the job's words.
+fn plan_for(plan: &Plan, job: &Job) -> Plan {
     let mut p = plan.clone();
-    p.template.url = url;
+    p.template.url = job.url.clone();
     p.warnings.clear();
+    if let Some(words) = &job.words {
+        p.lists = vec![Wordlist { words: words.clone(), duplicates_removed: 0 }];
+        p.combos = Combos::new(vec![words.len()], p.combos.mode());
+        p.total = words.len();
+    }
     p
 }
 
-/// Scans the root folder, then (with recursion) each folder found, breadth first.
-/// `on_folder` is called as soon as each folder is done, so output can start early.
+/// Copies jobs for the files among `fr`'s shown hits, one per folder they are in.
+/// Names already in the wordlist, or already found, are left out: they were asked for.
+fn copies_jobs(fr: &FolderReport, plan: &Plan, marker: &str, depth: usize) -> Vec<Job> {
+    let listed: HashSet<&str> = plan.lists[0].words.iter().map(String::as_str).collect();
+    let found: HashSet<String> = fr.shown_hits().map(|(r, _)| r.request.url.clone()).collect();
+    let mut by_dir: Vec<(String, Vec<String>)> = Vec::new();
+    for (r, h) in fr.shown_hits() {
+        if folder_of(r, h, &[]).is_some() {
+            continue;
+        }
+        let Some((dir, name)) = split_file(&r.request.url) else { continue };
+        let slot = match by_dir.iter().position(|(d, _)| d == dir) {
+            Some(i) => i,
+            None => {
+                by_dir.push((dir.to_string(), Vec::new()));
+                by_dir.len() - 1
+            }
+        };
+        for c in copy_names(name) {
+            let url = format!("{dir}{c}");
+            if !listed.contains(c.as_str()) && !found.contains(&url) && !by_dir[slot].1.contains(&c) {
+                by_dir[slot].1.push(c);
+            }
+        }
+    }
+    by_dir
+        .into_iter()
+        .filter(|(_, w)| !w.is_empty())
+        .map(|(dir, words)| Job { kind: JobKind::Copies, url: format!("{dir}{marker}"), depth, words: Some(words), only: None })
+        .collect()
+}
+
+/// Runs the jobs in `start`, and the ones they lead to, breadth first. `on_folder` is
+/// called as soon as each job is done, so output can start early.
 pub fn run(
-    plan: Plan,
+    plan: &Plan,
     opts: &Options,
     filter: &Filter,
     recursion: Option<&Recursion>,
-    only: Option<Vec<usize>>,
+    backups: bool,
+    start: Start,
     on_folder: &mut dyn FnMut(&FolderReport),
 ) -> Result<Run, String> {
     let marker = plan.specs[0].name.clone();
     let mut run = Run::default();
-    let mut seen: HashSet<String> = HashSet::new();
-    seen.insert(plan.template.url.clone());
-    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-    queue.push_back((plan.template.url.clone(), 0));
-    let mut first = true;
+    let mut seen: HashSet<(JobKind, String)> = start.done.into_iter().collect();
+    let mut queue: VecDeque<Job> = VecDeque::new();
+    for j in start.jobs {
+        if seen.insert((j.kind, j.url.clone())) {
+            queue.push_back(j);
+        }
+    }
     let mut stopped = false;
 
-    while let Some((url, depth)) = queue.pop_front() {
+    while let Some(job) = queue.pop_front() {
         if stopped {
-            run.not_scanned.push(url);
+            run.not_scanned.push(job);
             continue;
         }
-        let folder_plan = plan_for(&plan, url.clone());
-        let report = scan_blocking(folder_plan, opts.clone(), if first { only.clone() } else { None })?;
-        first = false;
+        let report = scan_blocking(plan_for(plan, &job), opts.clone(), job.only.clone())?;
         stopped = report.stopped.is_some();
 
         let mut shown = Vec::new();
@@ -136,16 +265,26 @@ pub fn run(
                 }
             }
         }
-        let fr = FolderReport { url, depth, report, shown, hidden };
+        let fr = FolderReport { kind: job.kind, url: job.url, depth: job.depth, words: job.words, report, shown, hidden };
 
-        if let Some(rec) = recursion
-            && depth < rec.max_depth
-        {
-            for (r, h) in fr.shown_hits() {
-                if let Some(dir) = folder_of(r, h, &rec.status_ranges) {
-                    let child = format!("{dir}{marker}");
-                    if seen.insert(child.clone()) {
-                        queue.push_back((child, depth + 1));
+        if fr.kind == JobKind::Folder {
+            if backups {
+                // checked right after their folder, before the folders below it
+                for j in copies_jobs(&fr, plan, &marker, fr.depth).into_iter().rev() {
+                    if seen.insert((j.kind, j.url.clone())) {
+                        queue.push_front(j);
+                    }
+                }
+            }
+            if let Some(rec) = recursion
+                && fr.depth < rec.max_depth
+            {
+                for (r, h) in fr.shown_hits() {
+                    if let Some(dir) = folder_of(r, h, &rec.status_ranges) {
+                        let child = Job::folder(format!("{dir}{marker}"), fr.depth + 1);
+                        if seen.insert((child.kind, child.url.clone())) {
+                            queue.push_back(child);
+                        }
                     }
                 }
             }
@@ -195,6 +334,28 @@ mod tests {
         assert_eq!(folder_of(&result("http://h/a"), &hit(403, None), &[(403, 403)]).as_deref(), Some("http://h/a/"));
         // the query string is ignored
         assert_eq!(folder_of(&result("http://h/a?x=1"), &hit(301, Some("/a/?x=1")), none).as_deref(), Some("http://h/a/"));
+    }
+
+    #[test]
+    fn copy_names_for_a_file() {
+        assert_eq!(
+            copy_names("config.php"),
+            vec![
+                "config.php.bak", "config.php.old", "config.php.orig", "config.php.save", "config.php.tmp",
+                "config.php~", "config.php.swp", ".config.php.swp", "config.bak", "config.old",
+            ]
+        );
+        // no extension, or a dot file: no stem variants
+        assert_eq!(copy_names("README").len(), 8);
+        assert_eq!(copy_names(".htaccess").len(), 8);
+    }
+
+    #[test]
+    fn splitting_a_file_url() {
+        assert_eq!(split_file("http://h/a/b.php?x=1"), Some(("http://h/a/", "b.php")));
+        assert_eq!(split_file("http://h/b"), Some(("http://h/", "b")));
+        assert_eq!(split_file("http://h/a/"), None);
+        assert_eq!(split_file("http://h"), None);
     }
 
     #[test]

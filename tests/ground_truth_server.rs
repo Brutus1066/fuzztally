@@ -127,3 +127,55 @@ fn folders_redirect_to_their_slash_form() {
         assert_eq!(get(s.addr, f).unwrap().status, 301, "{f}");
     }
 }
+
+#[test]
+fn robots_and_sitemap_name_pages_under_tw() {
+    let s = server();
+    let robots = get(s.addr, "/robots.txt").unwrap().body;
+    assert!(robots.contains("Disallow: /tw/hidden-admin"));
+    assert!(robots.contains("Sitemap: http://t/sitemap.xml"), "{robots}");
+    let map = get(s.addr, "/sitemap.xml").unwrap().body;
+    assert!(map.contains("<loc>http://t/tw/quarterly-report</loc>"), "{map}");
+    let page = get(s.addr, "/tw/").unwrap().body;
+    assert!(page.contains("href=\"/tw/team\"") && page.contains("action=\"/tw/login-portal\""));
+    for p in TARGET_ONLY {
+        assert_eq!(get(s.addr, p).unwrap().status, 200, "{p}");
+    }
+    // anything else under /tw/ is a 200 not-found page that names the path
+    let miss = get(s.addr, "/tw/gone").unwrap();
+    assert_eq!(miss.status, 200);
+    assert!(miss.body.contains("No page called gone"));
+}
+
+#[test]
+fn old_copies_sit_next_to_their_files() {
+    let s = server();
+    for p in ["/bk/config.php", "/bk/config.php.bak", "/bk/index.html", "/bk/.index.html.swp", "/bk/notes.txt"] {
+        assert_eq!(get(s.addr, p).unwrap().status, 200, "{p}");
+    }
+    assert_eq!(get(s.addr, "/bk/notes.txt.bak").unwrap().status, 404);
+    // the front controller answers every unknown .php name
+    assert!(get(s.addr, "/bk/nothing.php").unwrap().body.contains("front controller"));
+}
+
+#[test]
+fn methods_and_parameters() {
+    let s = server();
+    let code = |m: &str| request(s.addr, m, "/m/thing").unwrap().status;
+    assert_eq!((code("GET"), code("OPTIONS"), code("PUT"), code("POST"), code("x1y2z3")), (200, 204, 201, 405, 405));
+    let body = |q: &str| get(s.addr, &format!("/q/search{q}")).unwrap().body;
+    assert_eq!(body(""), body("?id=1"));
+    assert_ne!(body(""), body("?debug=1"));
+    assert!(body("?q=shoes").contains("results for shoes"));
+}
+
+#[test]
+fn outage_drops_one_folder_until_it_is_switched_off() {
+    let s = server();
+    s.set_outage(true);
+    assert!(get(s.addr, "/outage/docs/guide").is_err());
+    assert_eq!(get(s.addr, "/outage/files/report").unwrap().status, 200);
+    assert_eq!(get(s.addr, "/outage/docs").unwrap().status, 301);
+    s.set_outage(false);
+    assert_eq!(get(s.addr, "/outage/docs/guide").unwrap().status, 200);
+}

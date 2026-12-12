@@ -108,6 +108,26 @@ pub struct Args {
     #[arg(long, value_name = "LIST")]
     pub recursion_status: Option<String>,
 
+    /// After each folder, look for old copies of every file found: NAME.bak, NAME~, .NAME.swp and the like
+    #[arg(long)]
+    pub backups: bool,
+
+    /// Add words found on the target to the wordlist: paths in robots.txt, the sitemaps and the links on the page scanned
+    #[arg(long)]
+    pub target_words: bool,
+
+    /// Send every request through this proxy: http://, https://, socks5:// or socks5h://
+    #[arg(short = 'x', long, value_name = "URL")]
+    pub proxy: Option<String>,
+
+    /// Send each hit shown, once, through this proxy after the scan (for Burp, ZAP and the like)
+    #[arg(long, value_name = "URL")]
+    pub replay_proxy: Option<String>,
+
+    /// Accept any TLS certificate, as an intercepting proxy needs
+    #[arg(short = 'k', long)]
+    pub insecure: bool,
+
     /// Write the hits to a file
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,

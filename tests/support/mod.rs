@@ -24,7 +24,30 @@ pub const TRUTH: &[&str] = &[
     "/rec/docs/deeper/secret",
     "/plain/known1",
     "/plain/known2",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/tw/team",
+    "/tw/login-portal",
+    "/tw/hidden-admin",
+    "/tw/quarterly-report",
+    "/tw/press",
+    "/sitemap-news.xml",
+    "/tw/assets/app.js",
+    "/bk/config.php",
+    "/bk/config.php.bak",
+    "/bk/index.html",
+    "/bk/.index.html.swp",
+    "/bk/notes.txt",
+    "/m/thing",
+    "/q/search",
+    "/outage/docs/guide",
+    "/outage/docs/deeper/secret",
+    "/outage/files/report",
 ];
+
+/// Pages under /tw/ that no wordlist has: only robots.txt, the sitemap and the links on
+/// /tw/ name them.
+pub const TARGET_ONLY: &[&str] = &["/tw/team", "/tw/login-portal", "/tw/hidden-admin", "/tw/quarterly-report", "/tw/press"];
 
 /// Folders under /rec/ that answer with a redirect to their slash form.
 pub const REC_FOLDERS: &[&str] = &["/rec/docs", "/rec/docs/deeper"];
@@ -60,15 +83,37 @@ struct State {
     block_count: AtomicU64,
     total: AtomicU64,
     stop: AtomicBool,
+    /// While set, every request under /outage/docs/ is dropped.
+    outage: AtomicBool,
 }
 
 pub struct Server {
     pub addr: SocketAddr,
     state: Arc<State>,
+    tls: bool,
 }
 
 impl Server {
     pub fn start(cfg: Config) -> Server {
+        Server::serve(cfg, None)
+    }
+
+    /// The same server over HTTPS, with a fresh self-signed certificate no client trusts.
+    pub fn start_tls(cfg: Config) -> Server {
+        let ck = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
+        let cert = ck.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        Server::serve(cfg, Some(Arc::new(tls)))
+    }
+
+    fn serve(cfg: Config, tls: Option<Arc<rustls::ServerConfig>>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State {
@@ -78,8 +123,10 @@ impl Server {
             block_count: AtomicU64::new(0),
             total: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            outage: AtomicBool::new(false),
         });
         let st = state.clone();
+        let is_tls = tls.is_some();
         thread::spawn(move || {
             for conn in listener.incoming() {
                 if st.stop.load(Ordering::SeqCst) {
@@ -87,15 +134,30 @@ impl Server {
                 }
                 if let Ok(stream) = conn {
                     let st = st.clone();
-                    thread::spawn(move || handle(stream, &st));
+                    let tls = tls.clone();
+                    thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        match tls {
+                            None => handle(stream, &st),
+                            Some(cfg) => {
+                                let Ok(conn) = rustls::ServerConnection::new(cfg) else { return };
+                                handle(rustls::StreamOwned::new(conn, stream), &st)
+                            }
+                        }
+                    });
                 }
             }
         });
-        Server { addr, state }
+        Server { addr, state, tls: is_tls }
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("http://{}{}", self.addr, path)
+        format!("{}://{}{}", if self.tls { "https" } else { "http" }, self.addr, path)
+    }
+
+    /// Drops every request under /outage/docs/ while `on` is true.
+    pub fn set_outage(&self, on: bool) {
+        self.state.outage.store(on, Ordering::SeqCst);
     }
 
     /// Requests that reached the server, dropped ones included.
@@ -135,8 +197,7 @@ fn lined_page(flavour: &str, lines: usize) -> String {
     (0..lines).map(|i| format!("{flavour} line {i}\n")).collect()
 }
 
-fn handle(mut stream: TcpStream, st: &State) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+fn handle<S: Read + Write>(mut stream: S, st: &State) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -149,8 +210,17 @@ fn handle(mut stream: TcpStream, st: &State) {
         }
     }
     let head = String::from_utf8_lossy(&buf);
-    let target = head.lines().next().unwrap_or("").split(' ').nth(1).unwrap_or("/").to_string();
-    let path = target.split('?').next().unwrap_or("/").to_string();
+    let mut first = head.lines().next().unwrap_or("").split(' ');
+    let method = first.next().unwrap_or("GET").to_string();
+    let target = first.next().unwrap_or("/").to_string();
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.clone(), String::new()),
+    };
+    let host = head
+        .lines()
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string()))
+        .unwrap_or_default();
 
     // The benchmark harness asks how many requests the tool under test sent. This
     // question is not counted itself.
@@ -162,7 +232,8 @@ fn handle(mut stream: TcpStream, st: &State) {
     }
     st.total.fetch_add(1, Ordering::SeqCst);
 
-    let Some(r) = route(&path, st) else {
+    let req = Req { method: &method, path: &path, query: &query, host: &host };
+    let Some(r) = route(&req, st) else {
         // dropped connection: close without a reply (a reset on most systems)
         return;
     };
@@ -178,12 +249,143 @@ fn handle(mut stream: TcpStream, st: &State) {
     out.push_str("\r\n");
     out.push_str(&r.body);
     let _ = stream.write_all(out.as_bytes());
+    let _ = stream.flush();
+}
+
+struct Req<'a> {
+    method: &'a str,
+    path: &'a str,
+    query: &'a str,
+    host: &'a str,
+}
+
+fn has_param(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k == name).then(|| v.to_string())
+    })
+}
+
+fn redirect(to: &str) -> Reply {
+    let mut r = reply(301, "text/html", String::new());
+    r.extra.push(("Location", to.to_string()));
+    r
 }
 
 /// `None` means: drop the connection.
-fn route(path: &str, st: &State) -> Option<Reply> {
+fn route(req: &Req, st: &State) -> Option<Reply> {
+    let path = req.path;
     if path == "/" {
         return Some(reply(200, "text/html", "<title>home</title>\n".into()));
+    }
+
+    // What --target-words reads: robots.txt and a sitemap at the root, and the links on
+    // /tw/. They name pages under /tw/ that no wordlist has, one path that is gone, a
+    // wildcard rule, and pages on another site, which must be left alone.
+    if path == "/robots.txt" {
+        let host = req.host;
+        return Some(reply(
+            200,
+            "text/plain",
+            format!(
+                "User-agent: *\nDisallow: /tw/hidden-admin\nDisallow: /tw/gone # removed last year\nDisallow: /*.cgi$\nSitemap: http://{host}/sitemap.xml\n"
+            ),
+        ));
+    }
+    if path == "/sitemap.xml" {
+        let host = req.host;
+        return Some(reply(
+            200,
+            "application/xml",
+            format!(
+                "<?xml version=\"1.0\"?>\n<urlset><url><loc>http://{host}/tw/quarterly-report</loc></url><url><loc>http://{host}/tw/team</loc></url><url><loc>http://elsewhere.test/tw/not-ours</loc></url><url><loc>http://{host}/sitemap-news.xml</loc></url></urlset>\n"
+            ),
+        ));
+    }
+    if path == "/sitemap-news.xml" {
+        let host = req.host;
+        return Some(reply(200, "application/xml", format!("<urlset><url><loc>http://{host}/tw/press</loc></url></urlset>\n")));
+    }
+    if let Some(rest) = path.strip_prefix("/tw/") {
+        return Some(match rest {
+            "" => reply(
+                200,
+                "text/html",
+                concat!(
+                    "<title>Welcome</title>\n<a href=\"/tw/team\">Team</a>\n<script src=\"assets/app.js\"></script>\n",
+                    "<form action=\"/tw/login-portal\" method=\"post\"></form>\n<a href=\"https://elsewhere.test/x\">x</a>\n",
+                    "<a href=\"mailto:a@b.test\">mail</a>\n"
+                )
+                .into(),
+            ),
+            "team" => reply(200, "text/html", "<title>Team</title>\nwho we are\n".into()),
+            "login-portal" => reply(200, "text/html", "<title>Sign in</title>\n<form></form>\n".into()),
+            "hidden-admin" => reply(200, "text/html", "<title>Admin</title>\nkeep out\n".into()),
+            "quarterly-report" => reply(200, "text/html", "<title>Report</title>\nnumbers\n".into()),
+            "press" => reply(200, "text/html", "<title>Press</title>\nnews\n".into()),
+            "assets/app.js" => reply(200, "application/javascript", "console.log(1)\n".into()),
+            _ => reply(200, "text/html", format!("<title>Oops</title>\n<p>No page called {rest} here.</p>\n")),
+        });
+    }
+
+    // Old copies: real backup and swap files next to the files they copy. Unknown .php
+    // names answer 200 through a front controller, as many PHP sites do.
+    if let Some(rest) = path.strip_prefix("/bk/") {
+        return Some(match rest {
+            "config.php" => reply(200, "text/html", "<title>Settings</title>\n".into()),
+            "config.php.bak" => reply(200, "text/plain", "<?php $db_password = 'hunter2';\n".into()),
+            "index.html" => reply(200, "text/html", "<title>Shop</title>\nwelcome\n".into()),
+            ".index.html.swp" => reply(200, "application/octet-stream", "b0VIM 9.0\n".into()),
+            "notes.txt" => reply(200, "text/plain", "todo: remove the backups\n".into()),
+            r if r.ends_with(".php") => reply(200, "text/html", "<title>Home</title>\nfront controller\n".into()),
+            _ => reply(404, "text/plain", "not found\n".into()),
+        });
+    }
+
+    // Methods: /m/thing takes GET, HEAD, OPTIONS and PUT; anything else is 405.
+    if path == "/m/thing" {
+        return Some(match req.method {
+            "GET" | "HEAD" => reply(200, "text/html", "<title>Thing</title>\nthe thing\n".into()),
+            "OPTIONS" => {
+                let mut r = reply(204, "text/plain", String::new());
+                r.extra.push(("Allow", "GET, HEAD, OPTIONS, PUT".into()));
+                r
+            }
+            "PUT" => reply(201, "text/plain", "created\n".into()),
+            _ => {
+                let mut r = reply(405, "text/plain", "method not allowed\n".into());
+                r.extra.push(("Allow", "GET, HEAD, OPTIONS, PUT".into()));
+                r
+            }
+        });
+    }
+
+    // Parameters: /q/search reacts to `q` and `debug`, and ignores every other one.
+    if path == "/q/search" {
+        let body = if has_param(req.query, "debug").is_some() {
+            "<title>Search</title>\nresults: none\n<pre>debug: SELECT * FROM items</pre>\n".to_string()
+        } else if let Some(q) = has_param(req.query, "q") {
+            format!("<title>Search</title>\nresults for {q}: 3 items\n")
+        } else {
+            "<title>Search</title>\nresults: none\n".to_string()
+        };
+        return Some(reply(200, "text/html", body));
+    }
+
+    // Folders for resuming a recursive scan: /outage/docs/ can be switched off.
+    if let Some(rest) = path.strip_prefix("/outage/") {
+        if rest.starts_with("docs/") && st.outage.load(Ordering::SeqCst) {
+            return None;
+        }
+        return Some(match rest {
+            "docs" => redirect("/outage/docs/"),
+            "files" => redirect("/outage/files/"),
+            "docs/deeper" => redirect("/outage/docs/deeper/"),
+            "docs/guide" => reply(200, "text/html", "<title>Guide</title>\n".into()),
+            "docs/deeper/secret" => reply(200, "text/html", "<title>Secret</title>\n".into()),
+            "files/report" => reply(200, "text/html", "<title>Report</title>\n".into()),
+            _ => reply(404, "text/plain", "no such file\n".into()),
+        });
     }
 
     // 403 everywhere, plus one real 200 page with the same number of lines (ffuf #387).
@@ -326,9 +528,13 @@ pub struct Got {
 
 /// A bare-bones client. `Err` means the connection was dropped or the reply was unreadable.
 pub fn get(addr: SocketAddr, path: &str) -> Result<Got, String> {
+    request(addr, "GET", path)
+}
+
+pub fn request(addr: SocketAddr, method: &str, path: &str) -> Result<Got, String> {
     let mut s = TcpStream::connect(addr).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&raw).into_owned();
@@ -339,4 +545,173 @@ pub fn get(addr: SocketAddr, path: &str) -> Result<Got, String> {
         .and_then(|s| s.parse().ok())
         .ok_or("bad status line")?;
     Ok(Got { status, headers: head.to_string(), body: body.to_string() })
+}
+
+/// Reads an HTTP request head, and its body if it has a Content-Length.
+fn read_request(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse().unwrap_or(0)))
+        .unwrap_or(0);
+    let mut body = buf[end..].to_vec();
+    while body.len() < len {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+    Some((head, body))
+}
+
+/// A plain HTTP forward proxy, like the ones Burp and ZAP run. It records each request
+/// as `METHOD absolute-url` and passes it on.
+pub struct HttpProxy {
+    pub addr: SocketAddr,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl HttpProxy {
+    pub fn start() -> HttpProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let log = log.clone();
+                thread::spawn(move || proxy_one(conn, &log));
+            }
+        });
+        HttpProxy { addr, seen }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn proxy_one(mut client: TcpStream, log: &Mutex<Vec<String>>) {
+    let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+    let Some((head, body)) = read_request(&mut client) else { return };
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split(' ');
+    let (method, url) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    log.lock().unwrap().push(format!("{method} {url}"));
+    let Some(rest) = url.strip_prefix("http://") else { return };
+    let (hostport, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let Ok(mut upstream) = TcpStream::connect(hostport) else { return };
+    let path = if path.is_empty() { "/" } else { path };
+    let mut out = format!("{method} {path} HTTP/1.1\r\n");
+    for l in lines.filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("proxy-")) {
+        out.push_str(l);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    let _ = upstream.write_all(out.as_bytes());
+    let _ = upstream.write_all(&body);
+    let mut reply = Vec::new();
+    let _ = upstream.read_to_end(&mut reply);
+    let _ = client.write_all(&reply);
+}
+
+/// A SOCKS5 proxy (no login). It counts the connections it opens for clients.
+pub struct Socks5 {
+    pub addr: SocketAddr,
+    connections: Arc<AtomicU64>,
+}
+
+impl Socks5 {
+    pub fn start() -> Socks5 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicU64::new(0));
+        let count = connections.clone();
+        thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let count = count.clone();
+                thread::spawn(move || socks_one(conn, &count));
+            }
+        });
+        Socks5 { addr, connections }
+    }
+
+    pub fn connections(&self) -> u64 {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+fn socks_one(mut c: TcpStream, count: &AtomicU64) {
+    let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut b = [0u8; 2];
+    if c.read_exact(&mut b).is_err() || b[0] != 5 {
+        return;
+    }
+    let mut methods = vec![0u8; b[1] as usize];
+    if c.read_exact(&mut methods).is_err() || c.write_all(&[5, 0]).is_err() {
+        return;
+    }
+    let mut req = [0u8; 4];
+    if c.read_exact(&mut req).is_err() || req[1] != 1 {
+        return;
+    }
+    let host = match req[3] {
+        1 => {
+            let mut ip = [0u8; 4];
+            if c.read_exact(&mut ip).is_err() {
+                return;
+            }
+            std::net::Ipv4Addr::from(ip).to_string()
+        }
+        3 => {
+            let mut n = [0u8; 1];
+            if c.read_exact(&mut n).is_err() {
+                return;
+            }
+            let mut name = vec![0u8; n[0] as usize];
+            if c.read_exact(&mut name).is_err() {
+                return;
+            }
+            String::from_utf8_lossy(&name).into_owned()
+        }
+        _ => return,
+    };
+    let mut port = [0u8; 2];
+    if c.read_exact(&mut port).is_err() {
+        return;
+    }
+    let Ok(up) = TcpStream::connect((host.as_str(), u16::from_be_bytes(port))) else {
+        let _ = c.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
+        return;
+    };
+    count.fetch_add(1, Ordering::SeqCst);
+    if c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).is_err() {
+        return;
+    }
+    let _ = c.set_read_timeout(None);
+    let (mut c2, mut up2) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+    let mut up = up;
+    let t = thread::spawn(move || {
+        let _ = std::io::copy(&mut c2, &mut up2);
+        let _ = up2.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut up, &mut c);
+    let _ = c.shutdown(std::net::Shutdown::Both);
+    let _ = t.join();
 }

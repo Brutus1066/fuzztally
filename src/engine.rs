@@ -49,6 +49,10 @@ pub struct Options {
     pub max_refused: u32,
     /// How long to wait for a changed target to come back before stopping.
     pub recovery_wait: Duration,
+    /// Send every request through this proxy (http://, https://, socks5:// or socks5h://).
+    pub proxy: Option<String>,
+    /// Accept any TLS certificate, as an intercepting proxy needs.
+    pub insecure: bool,
 }
 
 impl Default for Options {
@@ -61,6 +65,8 @@ impl Default for Options {
             batch: 0,
             max_refused: 50,
             recovery_wait: Duration::from_secs(60),
+            proxy: None,
+            insecure: false,
         }
     }
 }
@@ -246,7 +252,7 @@ fn refs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-fn describe(e: &reqwest::Error) -> String {
+pub(crate) fn describe(e: &reqwest::Error) -> String {
     let what = if e.is_timeout() {
         "timed out"
     } else if e.is_connect() {
@@ -765,14 +771,65 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
     Ok(out)
 }
 
-/// Scans `indices` (all words when `None`).
-pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
-    let client = reqwest::Client::builder()
+/// The HTTP client every request goes through: no redirects followed, the timeout and
+/// certificate choice from `opts`, and `proxy` if one is given. With no proxy, none is
+/// used, not even one set in the environment, so the scan goes where the URL says.
+pub fn build_client(opts: &Options, proxy: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(opts.timeout)
         .user_agent(concat!("fuzztally/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| describe(&e))?;
+        .danger_accept_invalid_certs(opts.insecure)
+        .no_proxy();
+    if let Some(p) = proxy {
+        let ok_scheme = ["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| p.starts_with(s));
+        if !ok_scheme {
+            return Err(format!("proxy '{p}' must start with http://, https://, socks5:// or socks5h://"));
+        }
+        b = b.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy '{p}': {}", describe(&e)))?);
+    }
+    b.build().map_err(|e| describe(&e))
+}
+
+/// Sends each request once through `proxy` (the replay proxy), so a tool such as Burp
+/// gets only the hits. Returns the failures as (url, reason).
+pub async fn replay(requests: &[Request], opts: &Options, proxy: &str) -> Result<Vec<(String, String)>, String> {
+    let client = build_client(opts, Some(proxy))?;
+    let mut failed = Vec::new();
+    for req in requests {
+        let method = match reqwest::Method::from_bytes(req.method.as_bytes()) {
+            Ok(m) => m,
+            Err(_) => {
+                failed.push((req.url.clone(), format!("'{}' is not a valid HTTP method", req.method)));
+                continue;
+            }
+        };
+        let mut b = client.request(method, &req.url);
+        for (k, v) in &req.headers {
+            b = b.header(k, v);
+        }
+        if let Some(body) = &req.body {
+            b = b.body(body.clone());
+        }
+        match b.send().await {
+            Ok(mut resp) => while let Ok(Some(_)) = resp.chunk().await {},
+            Err(e) => failed.push((req.url.clone(), describe(&e))),
+        }
+    }
+    Ok(failed)
+}
+
+pub fn replay_blocking(requests: &[Request], opts: &Options, proxy: &str) -> Result<Vec<(String, String)>, String> {
+    runtime()?.block_on(replay(requests, opts, proxy))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())
+}
+
+/// Scans `indices` (all words when `None`).
+pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
+    let client = build_client(&opts, opts.proxy.as_deref())?;
     let probe_marker = plan.specs.iter().position(|s| plan.template.url.contains(&s.name)).unwrap_or(0);
     let indices: Vec<usize> = indices.unwrap_or_else(|| (0..plan.total).collect());
     let engine = Arc::new(Engine {
@@ -879,11 +936,7 @@ pub fn test_result(request: Request) -> WordResult {
 }
 
 pub fn scan_blocking(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?
-        .block_on(scan(plan, opts, indices))
+    runtime()?.block_on(scan(plan, opts, indices))
 }
 
 #[cfg(test)]
