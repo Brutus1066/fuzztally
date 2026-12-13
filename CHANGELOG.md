@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Words now reach the server exactly as written, or are not sent and are named. 0.2 let the URL parser change some words before sending: `../x` went as `/x`, `%2e%2e//site` as `//site`, `admin#top` as `/admin`, so the reply was reported under a word that was never asked for. Now every word is checked before the scan; those the parser would change (a `.` or `..` part, also written `%2e`, a `#`, a `\`, a tab) are listed in a note and left out. Spaces and other characters are still percent-encoded, which does not change the path.
+- A word that starts with `/`, placed right after a `/` in the URL, is sent without the extra `/` (`/api-docs` as `/api-docs`, not `//api-docs`). If that makes it the same as another word, it is sent once. A note says how many.
+- Lists from SecLists without typing the folder: a relative `-w` path that is not in the current folder is looked for in `SECLISTS`, `/usr/share/seclists` and the other places Kali, Parrot and BlackArch use, `~/SecLists`, and then `/usr/share/wordlists`. So `-w Discovery/Web-Content/common.txt` works where SecLists is installed. A note says where the list was read from.
+- `-e php,bak` also tries every word with each extension: `admin`, `admin.php`, `admin.bak`. Words ending with `/` get none.
+- `--dry-run` shows each URL as it is sent, percent-encoded.
+- Tested with SecLists' `common.txt` (4,751 words, nothing changed) and `fuzz.txt` (5,384 words: 75 with a leading `/`, 35 of which were then the same as another word, and 2 that cannot be sent as written), against a server that records every request line.
+
 ## 0.2.0
 
 - `--resume` now works with `--recursion`. The resume file records every folder: done, partly done (with the words still to do), or not started. A resumed scan does only what is left, and scans the folders it finds on the way. Resume files written by 0.1 still work.

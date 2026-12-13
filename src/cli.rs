@@ -39,6 +39,11 @@ pub struct Args {
     #[arg(long, default_value = DEFAULT_MARKER)]
     pub marker: String,
 
+    /// Also try every word with these extensions, like php,bak (or .php,.bak): `admin`,
+    /// `admin.php`, `admin.bak`. Applies to the list of the default marker.
+    #[arg(short = 'e', long, value_name = "LIST")]
+    pub extensions: Option<String>,
+
     /// Skip wordlist lines that start with `#`
     #[arg(long)]
     pub ignore_comments: bool,

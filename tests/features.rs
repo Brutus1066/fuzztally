@@ -335,3 +335,90 @@ fn https_with_an_untrusted_certificate_needs_insecure() {
     assert!(out.contains("/soft/admin"), "{out}");
     assert!(out.contains("3 words: 1 found, 2 not found"), "{out}");
 }
+
+/// A server that answers 404 to everything and records each request line as it arrived.
+fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(stream.try_clone().unwrap());
+                let mut s = stream;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    log.lock().unwrap().push(line.trim_end().to_string());
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if h.trim_end().is_empty() {
+                            break;
+                        }
+                    }
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nContent-Type: text/plain\r\n\r\nnot found");
+                }
+            });
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn words_reach_the_server_as_written_or_are_named_and_not_sent() {
+    let d = tempdir().unwrap();
+    let w = wordlist(
+        d.path(),
+        &["/api-docs", "api-docs", "../etc/passwd", "%2e%2e//evil.test", "admin#top", "Program Files", "%20../", "a..b", "x?y=1"],
+    );
+    let (url, seen) = recording_server();
+    let (code, out, err) = run(d.path(), &["-u", &format!("{url}/TALLY"), "-w", &w, "-t", "2"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("3 words are not sent"), "{err}");
+    assert!(err.contains("'../etc/passwd'") && err.contains("'%2e%2e//evil.test'") && err.contains("'admin#top'"), "{err}");
+    assert!(err.contains("1 word starts with /"), "{err}");
+    assert!(out.contains("5 words: 0 found, 5 not found"), "{out}");
+    let lines: BTreeSet<String> = seen.lock().unwrap().iter().cloned().collect();
+    for want in ["GET /api-docs HTTP/1.1", "GET /Program%20Files HTTP/1.1", "GET /%20../ HTTP/1.1", "GET /a..b HTTP/1.1", "GET /x?y=1 HTTP/1.1"] {
+        assert!(lines.contains(want), "{want} not in {lines:?}");
+    }
+    // nothing outside the folder, nothing with a doubled slash, nothing cut short
+    for l in &lines {
+        assert!(!l.contains("//") && !l.contains("passwd") && !l.contains("evil") && l != "GET /admin HTTP/1.1", "{l}");
+    }
+}
+
+#[test]
+fn extensions_and_lists_from_the_seclists_folder() {
+    let d = tempdir().unwrap();
+    let sec = d.path().join("sl");
+    std::fs::create_dir_all(sec.join("Discovery/Web-Content")).unwrap();
+    std::fs::write(sec.join("Discovery/Web-Content/small.txt"), "index\nadmin/\n").unwrap();
+    let (url, seen) = recording_server();
+    let (code, out, err) = run_in(
+        d.path(),
+        &["-u", &format!("{url}/TALLY"), "-w", "Discovery/Web-Content/small.txt", "-e", "php,.bak", "-t", "2"],
+        &[("SECLISTS", sec.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("read from") && err.contains("small.txt"), "{err}");
+    assert!(err.contains("-e: 2 words with 2 extensions became 4"), "{err}");
+    assert!(out.contains("4 words: 0 found, 4 not found"), "{out}");
+    let lines: BTreeSet<String> = seen.lock().unwrap().iter().cloned().collect();
+    for want in ["GET /index HTTP/1.1", "GET /index.php HTTP/1.1", "GET /index.bak HTTP/1.1", "GET /admin/ HTTP/1.1"] {
+        assert!(lines.contains(want), "{want} not in {lines:?}");
+    }
+    assert!(!lines.iter().any(|l| l.contains("admin/.")), "{lines:?}");
+    // not found anywhere: the error says where it looked
+    let (code, _, err) = run_in(d.path(), &["-u", "http://127.0.0.1:9/TALLY", "-w", "Discovery/none.txt"], &[("SECLISTS", sec.to_str().unwrap())]);
+    assert_eq!(code, 1);
+    assert!(err.contains("SECLISTS"), "{err}");
+}

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Mode {
@@ -28,6 +29,10 @@ pub enum WordlistError {
 impl fmt::Display for WordlistError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            WordlistError::Read { path, source } if source.kind() == std::io::ErrorKind::NotFound && Path::new(path).is_relative() => write!(
+                f,
+                "cannot read wordlist '{path}': it is not there, nor in a SecLists or wordlists folder (set SECLISTS to the folder SecLists is in)"
+            ),
             WordlistError::Read { path, source } => write!(f, "cannot read wordlist '{path}': {source}"),
             WordlistError::Empty { path } => write!(f, "wordlist '{path}' has no words"),
         }
@@ -65,6 +70,75 @@ pub fn load(path: &str, ignore_comments: bool) -> Result<Wordlist, WordlistError
         return Err(WordlistError::Empty { path: path.to_string() });
     }
     Ok(list)
+}
+
+/// Where a wordlist was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    pub path: String,
+    /// Said before the scan when the list came from a wordlist folder.
+    pub note: Option<String>,
+}
+
+/// The folders searched for a list that is not where the path says: SecLists first
+/// (`SECLISTS`, then where Kali, Parrot and BlackArch put it, then a copy in the home
+/// folder), then Kali's other lists.
+pub fn search_folders() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(d) = std::env::var_os("SECLISTS").filter(|d| !d.is_empty()) {
+        out.push(PathBuf::from(d));
+    }
+    for d in [
+        "/usr/share/seclists",
+        "/usr/share/SecLists",
+        "/usr/share/wordlists/seclists",
+        "/usr/share/wordlists/SecLists",
+        "/opt/SecLists",
+        "/opt/seclists",
+    ] {
+        out.push(PathBuf::from(d));
+    }
+    for home in ["HOME", "USERPROFILE"] {
+        if let Some(h) = std::env::var_os(home).filter(|h| !h.is_empty()) {
+            out.push(Path::new(&h).join("SecLists"));
+        }
+    }
+    out.push(PathBuf::from("/usr/share/wordlists"));
+    out.dedup();
+    out
+}
+
+/// Finds `path`: as given, or, for a relative path that is not there, inside the wordlist
+/// folders, so that `-w Discovery/Web-Content/common.txt` works where SecLists is installed.
+/// A leading `seclists/` folder name is allowed. When nothing is found, the path is
+/// returned as given and loading it reports the error.
+pub fn locate(path: &str) -> Located {
+    locate_in(path, &search_folders())
+}
+
+fn locate_in(path: &str, folders: &[PathBuf]) -> Located {
+    let given = Located { path: path.to_string(), note: None };
+    let p = Path::new(path);
+    if p.exists() || p.is_absolute() || path.starts_with('~') {
+        return given;
+    }
+    let normal = path.replace('\\', "/");
+    let mut tries = vec![normal.clone()];
+    if let Some((first, rest)) = normal.split_once('/')
+        && first.eq_ignore_ascii_case("seclists")
+    {
+        tries.push(rest.to_string());
+    }
+    for folder in folders {
+        for t in &tries {
+            let c = t.split('/').filter(|p| !p.is_empty()).fold(folder.clone(), |p, part| p.join(part));
+            if c.is_file() {
+                let shown = c.to_string_lossy().into_owned();
+                return Located { note: Some(format!("wordlist '{path}' read from {shown}")), path: shown };
+            }
+        }
+    }
+    given
 }
 
 /// The combinations to try, by index into each list.
@@ -153,6 +227,35 @@ mod tests {
     fn clusterbomb_overflow_is_none() {
         let c = Combos::new(vec![usize::MAX, 2], Mode::Clusterbomb);
         assert_eq!(c.total(), None);
+    }
+
+    #[test]
+    fn lists_are_found_in_wordlist_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let sec = d.path().join("SecLists");
+        std::fs::create_dir_all(sec.join("Discovery/Web-Content")).unwrap();
+        std::fs::write(sec.join("Discovery/Web-Content/common.txt"), "a\n").unwrap();
+        let folders = vec![d.path().join("missing"), sec.clone()];
+        let want = sec.join("Discovery").join("Web-Content").join("common.txt").to_string_lossy().into_owned();
+        for given in ["Discovery/Web-Content/common.txt", "seclists/Discovery/Web-Content/common.txt", "SecLists\\Discovery\\Web-Content\\common.txt"] {
+            let l = locate_in(given, &folders);
+            assert_eq!(l.path, want, "{given}");
+            assert!(l.note.unwrap().contains(&want));
+        }
+        // not found: as given, no note
+        let l = locate_in("Discovery/none.txt", &folders);
+        assert_eq!(l, Located { path: "Discovery/none.txt".into(), note: None });
+        // a file that is there is used as it is
+        let here = d.path().join("w.txt");
+        std::fs::write(&here, "a\n").unwrap();
+        let l = locate_in(here.to_str().unwrap(), &folders);
+        assert_eq!(l.note, None);
+    }
+
+    #[test]
+    fn a_missing_relative_list_names_the_folders() {
+        let e = load("nowhere/x.txt", false).unwrap_err().to_string();
+        assert!(e.contains("SECLISTS"), "{e}");
     }
 
     #[test]

@@ -32,6 +32,19 @@ fuzztally -u "https://site.test/search?TALLY=1" -w params.txt         # which pa
 
 The same checks apply wherever the marker is. With the marker in the method, random method names show what the site does with a method it does not know (often 405), and only the methods that answer differently are reported. With the marker as a parameter name, random names show the page as it is without one, and only the parameters that change it are reported.
 
+### Wordlists
+
+Any text file with one word per line works, such as the lists in [SecLists](https://github.com/danielmiessler/SecLists) or [fuzz.txt](https://github.com/Bo0oM/fuzz.txt). fuzztally ships no lists of its own. Where SecLists is installed (Kali, Parrot, BlackArch, or a copy in `~/SecLists`), give the path inside it:
+
+```
+fuzztally -u https://site.test/TALLY -w Discovery/Web-Content/common.txt
+fuzztally -u https://site.test/TALLY -w Discovery/Web-Content/raft-small-words.txt -e php,bak
+```
+
+A relative path not found in the current folder is looked for in `SECLISTS` (set it to the folder SecLists is in), `/usr/share/seclists`, `/usr/share/wordlists/seclists`, `/opt/SecLists`, `~/SecLists`, then `/usr/share/wordlists`. A note says which file was read.
+
+Every word is sent as written. A word that starts with `/` right after a `/` in the URL loses the extra `/`. A word the URL parser would change before sending (a `.` or `..` part, also written `%2e`, a `#`, a `\` or a tab) is not sent, and a note names it, because the reply would belong to another path. Spaces and the like are percent-encoded, which does not change the path.
+
 Several wordlists get a name each, and you choose how they combine:
 
 ```
@@ -45,6 +58,7 @@ Other things you can do:
 
 | | |
 |---|---|
+| `-e php,bak` | also try every word with each extension: `admin`, `admin.php`, `admin.bak` |
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
 | `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
@@ -107,6 +121,7 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 - `--target-words` reads the page being scanned, `robots.txt` and the sitemaps once, before the scan. It does not read pages found during the scan, or JavaScript files.
 - `--recursion` needs the marker at the very end of the URL, and `--backups` needs it in the path; both work with one wordlist.
 - There is no login handling. Pass cookies or tokens with `-H`.
+- Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. They are named and left out, never sent changed.
 
 ## Licence
 

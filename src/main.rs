@@ -158,7 +158,12 @@ fn main() -> ExitCode {
         println!("{} requests, markers: {}", thousands(plan.total as u64), names.join(", "));
         for n in 0..plan.total.min(args.show) {
             let r = plan.request(n);
-            println!("{} {}", r.method, r.url);
+            // as it goes on the wire: percent-encoded, without a fragment
+            let url = reqwest::Url::parse(&r.url).map_or(r.url.clone(), |mut u| {
+                u.set_fragment(None);
+                u.to_string()
+            });
+            println!("{} {}", r.method, url);
             for (k, v) in &r.headers {
                 println!("    {k}: {v}");
             }
@@ -232,10 +237,16 @@ fn main() -> ExitCode {
         }
         None => vec![],
     };
-    if !added.is_empty()
-        && let Err(e) = plan.add_words(plan.path_list().expect("checked by prepare"), &added)
-    {
-        return fail(e);
+    if !added.is_empty() {
+        match plan.add_words(plan.path_list().expect("checked by prepare"), &added) {
+            Ok(left_out) if !left_out.is_empty() => eprintln!(
+                "note: --target-words: {} not sent, because the URL would change on the way: {}",
+                plural(left_out.len(), "word", "words"),
+                left_out.join(", ")
+            ),
+            Ok(_) => {}
+            Err(e) => return fail(e),
+        }
     }
     let total = plan.total;
 

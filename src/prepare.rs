@@ -80,10 +80,37 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         .into());
     }
 
+    let extensions = match &args.extensions {
+        Some(e) => extension_list(e)?,
+        None => vec![],
+    };
+    let ext_list = if extensions.is_empty() {
+        None
+    } else if args.mode == wordlist::Mode::Pitchfork {
+        return Err("-e cannot be used with --mode pitchfork: the extra words would pair with the wrong words of the other lists".into());
+    } else {
+        match specs.iter().position(|s| s.name == args.marker) {
+            Some(i) => Some(i),
+            None => {
+                return Err(format!(
+                    "-e adds extensions to the list of the marker '{}', but no wordlist uses it",
+                    args.marker
+                )
+                .into());
+            }
+        }
+    };
+
     let mut warnings = Vec::new();
     let mut lists = Vec::new();
-    for s in &specs {
-        let l = wordlist::load(&s.path, args.ignore_comments)?;
+    let mut specs = specs;
+    for (i, s) in specs.iter_mut().enumerate() {
+        let found = wordlist::locate(&s.path);
+        if let Some(from) = &found.note {
+            warnings.push(from.clone());
+        }
+        s.path = found.path;
+        let mut l = wordlist::load(&s.path, args.ignore_comments)?;
         if l.duplicates_removed > 0 {
             warnings.push(format!(
                 "{}: {} repeated lines removed, {} words kept",
@@ -92,7 +119,22 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
                 l.words.len()
             ));
         }
+        if ext_list == Some(i) {
+            let before = l.words.len();
+            l.words = with_extensions(&l.words, &extensions);
+            warnings.push(format!(
+                "-e: {} words with {} became {}",
+                before,
+                plural_ext(extensions.len()),
+                l.words.len()
+            ));
+        }
         lists.push(l);
+    }
+    let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode);
+    warnings.extend(cleaned.notes());
+    if let Some(i) = lists.iter().position(|l| l.words.is_empty()) {
+        return Err(format!("wordlist '{}' has no words that can be sent", specs[i].path).into());
     }
 
     let lens: Vec<usize> = lists.iter().map(|l| l.words.len()).collect();
@@ -108,6 +150,205 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         .ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
 
     Ok(Plan { template, specs, lists, combos, total, warnings })
+}
+
+fn plural_ext(n: usize) -> String {
+    if n == 1 { "1 extension".into() } else { format!("{n} extensions") }
+}
+
+/// `php,.bak, txt` as `["php", "bak", "txt"]`.
+fn extension_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let e = e.strip_prefix('.').unwrap_or(e);
+        if e.is_empty() || e.contains(['/', '?', '#', ' ']) {
+            return Err(format!("-e: '{e}' is not an extension; use a list like php,bak,txt"));
+        }
+        if !out.iter().any(|o| o == e) {
+            out.push(e.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("-e needs at least one extension, like php,bak".into());
+    }
+    Ok(out)
+}
+
+/// Every word, each followed by itself with every extension. Folder words (ending with
+/// `/`) get none. A name already in the list is not added twice.
+fn with_extensions(words: &[String], exts: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for w in words {
+        if seen.insert(w.clone()) {
+            out.push(w.clone());
+        }
+        if w.ends_with('/') {
+            continue;
+        }
+        for e in exts {
+            let x = format!("{w}.{e}");
+            if seen.insert(x.clone()) {
+                out.push(x);
+            }
+        }
+    }
+    out
+}
+
+/// What [`clean_lists`] changed, for the notes printed before the scan.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Cleaned {
+    /// Words that started with `/` where the URL already has one before the marker.
+    pub slash_removed: usize,
+    /// Of those, the ones that were then the same as another word.
+    pub merged: usize,
+    /// Words that would not reach the server as written: (list path, word).
+    pub unsendable: Vec<(String, String)>,
+}
+
+impl Cleaned {
+    pub fn notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.slash_removed > 0 {
+            let mut n = format!(
+                "{} with / after the / in the URL; the extra / is not sent",
+                if self.slash_removed == 1 { "1 word starts".to_string() } else { format!("{} words start", self.slash_removed) }
+            );
+            if self.merged > 0 {
+                n.push_str(&format!(
+                    " ({} of them then matched another word, which is sent once)",
+                    self.merged
+                ));
+            }
+            out.push(n);
+        }
+        if !self.unsendable.is_empty() {
+            let shown: Vec<String> = self.unsendable.iter().take(10).map(|(_, w)| format!("'{w}'")).collect();
+            let more = self.unsendable.len().saturating_sub(10);
+            out.push(format!(
+                "{} not sent: the URL would change on the way (a '..' or '.' part is resolved, '#' starts a fragment, '\\' becomes '/', tabs are dropped), so the reply would belong to another path: {}{}",
+                if self.unsendable.len() == 1 { "1 word is".to_string() } else { format!("{} words are", self.unsendable.len()) },
+                shown.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
+        }
+        out
+    }
+}
+
+/// Removes the extra `/` from words placed after a `/`, and takes out the words that the
+/// URL parser would change before sending, so that every reply belongs to the word it is
+/// reported under. In pitchfork mode a word is taken out of every list at once, so the
+/// pairs stay together.
+pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mode: wordlist::Mode) -> Cleaned {
+    let mut c = Cleaned::default();
+    let pitchfork = mode == wordlist::Mode::Pitchfork;
+    let mut drop_rows = std::collections::BTreeSet::new();
+    for (i, (spec, list)) in specs.iter().zip(lists.iter_mut()).enumerate() {
+        if !crate::marker::contains(url, &spec.name) {
+            continue;
+        }
+        let after_slash = after_slash(url, &spec.name);
+        let others: Vec<(&str, &str)> =
+            specs.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, s)| (s.name.as_str(), "a")).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = Vec::with_capacity(list.words.len());
+        for (row, w) in list.words.iter().enumerate() {
+            let mut w = w.clone();
+            if after_slash && w.starts_with('/') && !w.trim_start_matches('/').is_empty() {
+                w = w.trim_start_matches('/').to_string();
+                c.slash_removed += 1;
+            }
+            // `/admin` and `admin` are now the same word: it is sent once
+            if !pitchfork && !seen.insert(w.clone()) {
+                c.merged += 1;
+                continue;
+            }
+            let mut assign = others.clone();
+            assign.push((spec.name.as_str(), w.as_str()));
+            if !sent_as_written(&crate::marker::substitute(url, &assign), &w, url, &spec.name) {
+                c.unsendable.push((spec.path.clone(), w.clone()));
+                if pitchfork {
+                    drop_rows.insert(row);
+                    kept.push(w);
+                }
+                continue;
+            }
+            kept.push(w);
+        }
+        list.words = kept;
+    }
+    if pitchfork && !drop_rows.is_empty() {
+        for list in lists.iter_mut() {
+            list.words = list
+                .words
+                .drain(..)
+                .enumerate()
+                .filter(|(r, _)| !drop_rows.contains(r))
+                .map(|(_, w)| w)
+                .collect();
+        }
+    }
+    c
+}
+
+/// True if the marker `name` comes right after a `/` in the path of `url`.
+fn after_slash(url: &str, name: &str) -> bool {
+    let p = path_part(url);
+    let after_host = p.split_once("://").map_or(p, |(_, r)| r);
+    after_host.find('/').is_some_and(|i| after_host[i..].contains(&format!("/{name}")))
+}
+
+/// Decodes `%XX` escapes; anything else is kept as it is.
+fn percent_decoded(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("00");
+            out.push(u8::from_str_radix(hex, 16).unwrap_or(0));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// True if `raw` (a URL with `word` in it) reaches the server as written: the path and
+/// query that are sent are the ones written, apart from percent-encoding. The URL parser
+/// resolves `.` and `..` parts (also written `%2e`), drops tabs and newlines, turns `\` into
+/// `/`, and starts a fragment, which is never sent, at `#`.
+pub fn sent_as_written(raw: &str, word: &str, template: &str, name: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(raw) else { return false };
+    // A '#' in a word placed before the template's own fragment cuts the word short.
+    let marker_at = template.find(name).unwrap_or(0);
+    let template_fragment = template.find('#').unwrap_or(usize::MAX);
+    if word.contains('#') && marker_at < template_fragment {
+        return false;
+    }
+    let rest = raw.split_once("://").map_or(raw, |(_, r)| r);
+    let mut written = rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..].to_string();
+    if !written.starts_with('/') {
+        written.insert(0, '/');
+    }
+    let mut sent = u.path().to_string();
+    if let Some(q) = u.query() {
+        sent.push('?');
+        sent.push_str(q);
+    }
+    if let Some(f) = u.fragment() {
+        sent.push('#');
+        sent.push_str(f);
+    }
+    percent_decoded(&written) == percent_decoded(&sent)
 }
 
 /// The URL without its query string and fragment.
@@ -155,12 +396,18 @@ impl Plan {
     }
 
     /// Adds `words` to the end of list `list` and updates the combinations.
-    pub fn add_words(&mut self, list: usize, words: &[String]) -> Result<(), String> {
-        self.lists[list].words.extend_from_slice(words);
+    /// Words that would not be sent as written are left out and returned.
+    pub fn add_words(&mut self, list: usize, words: &[String]) -> Result<Vec<String>, String> {
+        let mut extra = Wordlist { words: words.to_vec(), duplicates_removed: 0 };
+        let one = [self.specs[list].clone()];
+        let c = clean_lists(&self.template.url, &one, std::slice::from_mut(&mut extra), wordlist::Mode::Clusterbomb);
+        let have: std::collections::HashSet<String> = self.lists[list].words.iter().cloned().collect();
+        extra.words.retain(|w| !have.contains(w));
+        self.lists[list].words.extend(extra.words);
         let lens: Vec<usize> = self.lists.iter().map(|l| l.words.len()).collect();
         self.combos = Combos::new(lens, self.combos.mode());
         self.total = self.combos.total().ok_or("too many combinations after adding the target's words")?;
-        Ok(())
+        Ok(c.unsendable.into_iter().map(|(_, w)| w).collect())
     }
 
     /// The built request for combination number `n`.
@@ -189,5 +436,79 @@ mod tests {
         assert!(whole_path_part("http://h/TALLY", "TALLY"));
         assert!(whole_path_part("http://h/TALLY/x?y", "TALLY"));
         assert!(!whole_path_part("http://h/TALLY.php", "TALLY"));
+    }
+
+    fn spec(name: &str) -> WordlistSpec {
+        WordlistSpec { path: format!("{name}.txt"), name: name.into() }
+    }
+
+    fn list(words: &[&str]) -> Wordlist {
+        Wordlist { words: words.iter().map(|w| w.to_string()).collect(), duplicates_removed: 0 }
+    }
+
+    fn sendable(url: &str, word: &str) -> bool {
+        sent_as_written(&url.replace("TALLY", word), word, url, "TALLY")
+    }
+
+    #[test]
+    fn words_the_url_parser_would_change_are_found() {
+        let u = "http://h/TALLY";
+        for w in ["admin", "Program Files", "%20../", "a..b", "...", "render?url=https://x.test/", ".git/HEAD", "%2Fetc", "a%zz", "\u{e9}t\u{e9}", "..;/x"] {
+            assert!(sendable(u, w), "{w}");
+        }
+        for w in ["../x", "./x", "x/..", ".", "..", "a/../", "%2e%2e/x", "%2E./x", "a/%2e/b", "admin#top", "a\\b", "a\tb", "x\n"] {
+            assert!(!sendable(u, w), "{w}");
+        }
+        // in the query, dots are not resolved, but '#' still ends it
+        assert!(sendable("http://h/a?q=TALLY", "../x"));
+        assert!(!sendable("http://h/a?q=TALLY", "a#b"));
+        // a fragment in the template is not the word's doing
+        assert!(sendable("http://h/TALLY#top", "admin"));
+        assert!(sendable("http://h/a#TALLY", "x#y"));
+        // the host is lower-cased, which changes nothing that is sent
+        assert!(sendable("http://TALLY.h/", "Admin"));
+        assert!(!sendable("http://TALLY.h/", "a b"));
+    }
+
+    #[test]
+    fn lists_lose_the_extra_slash_and_the_unsendable_words() {
+        let mut lists = vec![list(&["/admin", "admin", "/", "../x", "//api", "login"])];
+        let c = clean_lists("http://h/TALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb);
+        assert_eq!(lists[0].words, vec!["admin", "/", "api", "login"]);
+        assert_eq!((c.slash_removed, c.merged), (2, 1));
+        assert_eq!(c.unsendable, vec![("TALLY.txt".to_string(), "../x".to_string())]);
+        assert_eq!(c.notes().len(), 2);
+        // no slash before the marker: the word is kept whole
+        let mut lists = vec![list(&["/admin"])];
+        let c = clean_lists("http://h/aTALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb);
+        assert_eq!((lists[0].words[0].as_str(), c.slash_removed), ("/admin", 0));
+        // a marker that is not in the URL is not touched
+        let mut lists = vec![list(&["../x"]), list(&["a"])];
+        let c = clean_lists("http://h/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Clusterbomb);
+        assert_eq!(lists[0].words, vec!["../x"]);
+        assert!(c.unsendable.is_empty());
+    }
+
+    #[test]
+    fn pitchfork_drops_a_pair_together() {
+        let mut lists = vec![list(&["a", "../b", "c"]), list(&["1", "2", "3"])];
+        let c = clean_lists("http://h/A/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Pitchfork);
+        assert_eq!(lists[0].words, vec!["a", "c"]);
+        assert_eq!(lists[1].words, vec!["1", "3"]);
+        assert_eq!(c.unsendable.len(), 1);
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension_list(" php,.bak,,php ").unwrap(), vec!["php", "bak"]);
+        assert!(extension_list(",").is_err());
+        assert!(extension_list("a/b").is_err());
+        assert!(extension_list(".").is_err());
+        let w: Vec<String> = ["index", "admin/", "index.php"].iter().map(|s| s.to_string()).collect();
+        let e = vec!["php".to_string(), "bak".to_string()];
+        assert_eq!(
+            with_extensions(&w, &e),
+            vec!["index", "index.php", "index.bak", "admin/", "index.php.php", "index.php.bak"]
+        );
     }
 }
