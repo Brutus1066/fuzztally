@@ -16,7 +16,7 @@
 | case-insensitive folder | ffuf (default) | 5 of 5 | 0 | 0 | 0 | 37 | 0.2 |
 | case-insensitive folder | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 43 | 0.2 |
 | case-insensitive folder | feroxbuster | 5 of 5 | 0 | 0 | 0 | 47 | 1.0 |
-| wildcard folder (nothing real) | fuzztally | 5 of 5 | 0 | 0 | 0 | 43 | 0.1 |
+| wildcard folder (nothing real) | fuzztally | 5 of 5 | 0 | 0 | 0 | 43 | 0.2 |
 | wildcard folder (nothing real) | ffuf (default) | 0 of 5 | 0 | 36 | 5 | 36 | 0.2 |
 | wildcard folder (nothing real) | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 42 | 0.2 |
 | wildcard folder (nothing real) | feroxbuster | 5 of 5 | 0 | 0 | 0 | 46 | 1.0 |
@@ -24,11 +24,11 @@
 | first 2 requests per path dropped | ffuf (default) | 0 of 5 | 5 | 0 | 0 | 74 | 0.2 |
 | first 2 requests per path dropped | ffuf -ac | 0 of 5 | 5 | 0 | 0 | 74 | 0.2 |
 | first 2 requests per path dropped | feroxbuster | 0 of 5 | 5 | 0 | 0 | 47 | 1.0 |
-| 429 rate-limit window mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 63 | 1.2 |
+| 429 rate-limit window mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 63 | 0.7 |
 | 429 rate-limit window mid-scan | ffuf (default) | 5 of 5 | 0 | 0 | 0 | 37 | 0.2 |
 | 429 rate-limit window mid-scan | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 43 | 0.2 |
 | 429 rate-limit window mid-scan | feroxbuster | 0 of 5 | 0 | 15 | 5 | 47 | 1.0 |
-| block page (200) mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 78 | 0.5 |
+| block page (200) mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 78 | 0.4 |
 | block page (200) mid-scan | ffuf (default) | 0 of 5 | 0 | 6 | 5 | 37 | 0.2 |
 | block page (200) mid-scan | ffuf -ac | 0 of 5 | 0 | 10 | 5 | 43 | 0.2 |
 | block page (200) mid-scan | feroxbuster | 0 of 5 | 0 | 10 | 5 | 47 | 1.0 |
@@ -36,7 +36,7 @@
 | folder redirect, no recursion | ffuf (default) | 5 of 5 | 0 | 0 | 0 | 37 | 0.2 |
 | folder redirect, no recursion | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 43 | 0.2 |
 | folder redirect, no recursion | feroxbuster | 5 of 5 | 0 | 0 | 0 | 46 | 1.0 |
-| speed: 5,000 words, plain 404 site | fuzztally | 5 of 5 | 0 | 0 | 0 | 5,017 | 1.4 |
+| speed: 5,000 words, plain 404 site | fuzztally | 5 of 5 | 0 | 0 | 0 | 5,017 | 1.7 |
 | speed: 5,000 words, plain 404 site | ffuf (default) | 5 of 5 | 0 | 0 | 0 | 5,002 | 2.8 |
 | speed: 5,000 words, plain 404 site | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 5,008 | 2.9 |
 | speed: 5,000 words, plain 404 site | feroxbuster | 5 of 5 | 0 | 0 | 0 | 5,012 | 2.0 |

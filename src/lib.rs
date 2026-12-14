@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod cluster;
+pub mod encode;
 pub mod engine;
 pub mod filter;
 pub mod fingerprint;

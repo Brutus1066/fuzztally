@@ -13,31 +13,129 @@ pub struct Plan {
     pub combos: Combos,
     pub total: usize,
     pub warnings: Vec<String>,
+    /// Every target URL; the first is `template.url`. The others differ only in the part
+    /// before the path (scheme, host and port).
+    pub targets: Vec<String>,
+}
+
+/// The part of a URL after its scheme, host and port.
+fn after_origin(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
+}
+
+/// The targets from -u and --urls-file, in order, each once.
+fn target_list(args: &Args) -> Result<Vec<String>, String> {
+    let mut all = args.urls.clone();
+    if let Some(path) = &args.urls_file {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read --urls-file '{path}': {e}"))?;
+        let before = all.len();
+        all.extend(
+            text.lines()
+                .map(|l| l.trim().trim_start_matches('\u{feff}'))
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string),
+        );
+        if all.len() == before {
+            return Err(format!("--urls-file '{path}' has no URLs"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|u| seen.insert(u.clone()));
+    Ok(all)
+}
+
+/// Sets header `name`, replacing any header of that name already there.
+fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+    headers.push((name.to_string(), value.to_string()));
+}
+
+/// Reads the wordlist given as `-` from standard input.
+fn stdin_list(ignore_comments: bool) -> Result<Wordlist, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut bytes).map_err(|e| format!("cannot read the wordlist from standard input: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let list = wordlist::parse(text.strip_prefix('\u{feff}').unwrap_or(&text), ignore_comments);
+    if list.words.is_empty() {
+        return Err("the wordlist on standard input (-w -) has no words".into());
+    }
+    Ok(list)
 }
 
 pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
     if !marker::is_valid_name(&args.marker) {
         return Err(marker::MarkerError::InvalidName(args.marker.clone()).into());
     }
-    if !(args.url.starts_with("http://") || args.url.starts_with("https://")) {
-        return Err(format!("the URL '{}' must start with http:// or https://", args.url).into());
-    }
 
     let specs: Vec<WordlistSpec> =
         args.wordlists.iter().map(|w| WordlistSpec::parse(w, &args.marker)).collect();
     marker::check_names(&specs)?;
+    if specs.iter().filter(|s| s.path == "-").count() > 1 {
+        return Err("only one wordlist can be read from standard input (-w -)".into());
+    }
 
-    let headers = args
-        .headers
-        .iter()
-        .map(|h| request::parse_header(h))
-        .collect::<Result<Vec<_>, _>>()?;
-    let template = Template {
-        method: args.method.clone(),
-        url: args.url.clone(),
-        headers,
-        body: args.data.clone(),
+    if args.scheme.is_some() && args.request.is_none() {
+        return Err("--scheme is only for --request; with -u the URL already says http or https".into());
+    }
+    let mut warnings = Vec::new();
+    let mut template = match &args.request {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read request file '{path}': {e}"))?;
+            let (t, dropped) = request::parse_raw(&text, args.scheme.as_deref().unwrap_or("https")).map_err(|e| format!("{path}: {e}"))?;
+            if !dropped.is_empty() {
+                warnings.push(format!(
+                    "{path}: {} not sent as written; the client sets {} itself",
+                    dropped.join(", "),
+                    if dropped.len() == 1 { "it" } else { "them" }
+                ));
+            }
+            t
+        }
+        None => Template {
+            method: args.method.clone().unwrap_or_else(|| "GET".into()),
+            url: String::new(),
+            headers: vec![],
+            body: args.data.clone(),
+        },
     };
+    let targets = match &args.request {
+        Some(_) => vec![template.url.clone()],
+        None => target_list(args)?,
+    };
+    for u in &targets {
+        if !(u.starts_with("http://") || u.starts_with("https://")) {
+            return Err(format!("the URL '{u}' must start with http:// or https://").into());
+        }
+    }
+    if targets.len() > 1 {
+        let rest = after_origin(&targets[0]);
+        for u in &targets {
+            if after_origin(u) != rest {
+                return Err(format!(
+                    "with several targets, each must have the same path after the host: '{}' and '{u}' differ; scan different paths separately",
+                    targets[0]
+                )
+                .into());
+            }
+            let origin = &u[..u.len() - after_origin(u).len()];
+            if let Some(s) = specs.iter().find(|s| origin.contains(&s.name)) {
+                return Err(format!("with several targets, the marker '{}' cannot be in the host part of '{u}'", s.name).into());
+            }
+        }
+    }
+    template.url = targets[0].clone();
+    for h in &args.headers {
+        template.headers.push(request::parse_header(h)?);
+    }
+    if let Some(c) = &args.cookie {
+        set_header(&mut template.headers, "Cookie", c);
+    }
+    if let Some(a) = &args.user_agent {
+        set_header(&mut template.headers, "User-Agent", a);
+    }
+    let url = template.url.clone();
 
     for s in &specs {
         if !template.uses(&s.name) {
@@ -49,10 +147,10 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         if specs.len() != 1 {
             return Err("--recursion works with one wordlist; the next folder's URL is built from it".into());
         }
-        if args.url.contains('?') || args.url.contains('#') {
+        if url.contains('?') || url.contains('#') {
             return Err("--recursion needs a URL without a query string; the marker must be the last part of the path".into());
         }
-        if !args.url.ends_with(&specs[0].name) {
+        if !url.ends_with(&specs[0].name) {
             return Err(format!(
                 "--recursion needs the marker at the very end of the URL, like https://site.test/{}",
                 specs[0].name
@@ -64,7 +162,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         if specs.len() != 1 {
             return Err("--backups works with one wordlist; the old-copy names are built from the files it finds".into());
         }
-        if !in_path(&args.url, &specs[0].name) {
+        if !in_path(&url, &specs[0].name) {
             return Err(format!(
                 "--backups needs the marker in the path of the URL, like https://site.test/{}",
                 specs[0].name
@@ -72,7 +170,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             .into());
         }
     }
-    if args.target_words && !specs.iter().any(|s| whole_path_part(&args.url, &s.name)) {
+    if args.target_words && !specs.iter().any(|s| whole_path_part(&url, &s.name)) {
         return Err(format!(
             "--target-words needs a marker as a whole part of the path, like https://site.test/{}/ or https://site.test/{}",
             specs[0].name, specs[0].name
@@ -101,16 +199,31 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         }
     };
 
-    let mut warnings = Vec::new();
+    let mut encoders: Vec<Option<Vec<crate::encode::Encoder>>> = vec![None; specs.len()];
+    for raw in &args.encode {
+        let (name, encs) = crate::encode::parse_spec(raw, &args.marker)?;
+        let Some(i) = specs.iter().position(|s| s.name == name) else {
+            return Err(format!("--encode: no wordlist uses the marker '{name}'").into());
+        };
+        if encoders[i].replace(encs).is_some() {
+            return Err(format!("--encode is given twice for the marker '{name}'; list every encoder once, like urlencode,base64").into());
+        }
+    }
+
     let mut lists = Vec::new();
     let mut specs = specs;
     for (i, s) in specs.iter_mut().enumerate() {
-        let found = wordlist::locate(&s.path);
-        if let Some(from) = &found.note {
-            warnings.push(from.clone());
-        }
-        s.path = found.path;
-        let mut l = wordlist::load(&s.path, args.ignore_comments)?;
+        let mut l = if s.path == "-" {
+            s.path = "standard input".into();
+            stdin_list(args.ignore_comments)?
+        } else {
+            let found = wordlist::locate(&s.path);
+            if let Some(from) = &found.note {
+                warnings.push(from.clone());
+            }
+            s.path = found.path;
+            wordlist::load(&s.path, args.ignore_comments)?
+        };
         if l.duplicates_removed > 0 {
             warnings.push(format!(
                 "{}: {} repeated lines removed, {} words kept",
@@ -128,6 +241,18 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
                 plural_ext(extensions.len()),
                 l.words.len()
             ));
+        }
+        if let Some(encs) = &encoders[i] {
+            let mut seen = std::collections::HashSet::new();
+            let before = l.words.len();
+            l.words = l.words.iter().map(|w| crate::encode::apply_all(encs, w)).filter(|w| seen.insert(w.clone())).collect();
+            if l.words.len() < before {
+                warnings.push(format!(
+                    "--encode: {} words of {} became the same as another word and are sent once",
+                    before - l.words.len(),
+                    s.path
+                ));
+            }
         }
         lists.push(l);
     }
@@ -149,7 +274,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         .total()
         .ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
 
-    Ok(Plan { template, specs, lists, combos, total, warnings })
+    Ok(Plan { template, specs, lists, combos, total, warnings, targets })
 }
 
 fn plural_ext(n: usize) -> String {

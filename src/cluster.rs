@@ -135,7 +135,7 @@ mod tests {
     use crate::fingerprint::{Fingerprint, Response};
 
     fn fp(status: u16, body: &str, word: &str) -> Fingerprint {
-        let r = Response { status, content_type: "text/html".into(), location: None, body: body.into(), raw_len: body.len() };
+        let r = Response { status, content_type: "text/html".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0 };
         Fingerprint::of(&r, &[word])
     }
 

@@ -1,11 +1,85 @@
 use clap::Parser;
-use fuzztally::engine::{self, Options, Outcome};
+use fuzztally::engine::{self, Options, Outcome, Progress};
 use fuzztally::output::{self, Format, Record, Summary};
 use fuzztally::resume::{Saved, SavedJob, State};
 use fuzztally::run::{self, FolderReport, JobKind, Recursion, Start};
 use fuzztally::{cli::Args, harvest, prepare::prepare, resume};
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// The status line on standard error while a scan runs: words done, speed, hits, errors
+/// and time left in the current job. Drawn only on a terminal; every other line printed
+/// during the scan clears it first, so it never ends up in the middle of the output.
+struct StatusLine {
+    progress: Arc<Progress>,
+    /// Characters on screen now (0: nothing shown).
+    shown: Mutex<usize>,
+    done: AtomicBool,
+}
+
+impl StatusLine {
+    fn clear(&self) {
+        let mut shown = self.shown.lock().unwrap();
+        if *shown > 0 {
+            let mut e = std::io::stderr().lock();
+            let _ = write!(e, "\r{}\r", " ".repeat(*shown));
+            let _ = e.flush();
+            *shown = 0;
+        }
+    }
+
+    fn draw(&self, text: &str) {
+        let mut shown = self.shown.lock().unwrap();
+        let mut e = std::io::stderr().lock();
+        let pad = shown.saturating_sub(text.chars().count());
+        let _ = write!(e, "\r{text}{}", " ".repeat(pad));
+        let _ = e.flush();
+        *shown = text.chars().count();
+    }
+
+    /// Redraws four times a second until the scan is over.
+    fn start(self: &Arc<Self>) -> std::thread::JoinHandle<()> {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let p = &me.progress;
+            let mut last = (Instant::now(), 0u64, 0usize);
+            let (mut req_rate, mut word_rate) = (0.0f64, 0.0f64);
+            while !me.done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+                let now = Instant::now();
+                let (requests, done) = (p.requests.load(Ordering::Relaxed), p.job_done.load(Ordering::Relaxed));
+                let dt = now.duration_since(last.0).as_secs_f64().max(0.001);
+                // smoothed over about two seconds; a new job starts its word count again
+                let smooth = |old: f64, new: f64| if old == 0.0 { new } else { old * 0.85 + new * 0.15 };
+                req_rate = smooth(req_rate, requests.saturating_sub(last.1) as f64 / dt);
+                word_rate = smooth(word_rate, done.saturating_sub(last.2.min(done)) as f64 / dt);
+                last = (now, requests, done);
+                let words = p.job_words.load(Ordering::Relaxed);
+                let mut text = format!("{}/{} words", thousands(done as u64), thousands(words as u64));
+                let (jobs_done, jobs_known) = (p.jobs_done.load(Ordering::Relaxed), p.jobs_known.load(Ordering::Relaxed));
+                if jobs_known > 1 {
+                    text.push_str(&format!(" | job {}/{jobs_known}", (jobs_done + 1).min(jobs_known)));
+                }
+                text.push_str(&format!(" | {req_rate:.0} req/s | {} hits", p.hits.load(Ordering::Relaxed)));
+                let errors = p.errors.load(Ordering::Relaxed);
+                if errors > 0 {
+                    text.push_str(&format!(" | {errors} to retry"));
+                }
+                if word_rate > 0.5 && done < words {
+                    let left = ((words - done) as f64 / word_rate) as u64;
+                    text.push_str(&format!(" | {}:{:02} left", left / 60, left % 60));
+                }
+                if !me.done.load(Ordering::Relaxed) {
+                    me.draw(&text);
+                }
+            }
+            me.clear();
+        })
+    }
+}
 
 fn size(n: usize) -> String {
     if n < 1024 { format!("{n} B") } else { format!("{:.1} KB", n as f64 / 1024.0) }
@@ -41,7 +115,49 @@ fn label(url_has_marker: bool, r: &fuzztally::engine::WordResult) -> String {
     }
 }
 
-fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Out {
+    Table,
+    Jsonl,
+    Silent,
+}
+
+fn record(r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit) -> Record {
+    Record {
+        method: r.request.method.clone(),
+        url: r.request.url.clone(),
+        status: h.status,
+        size: h.raw_len,
+        words: h.words,
+        lines: h.lines,
+        content_type: h.content_type.clone(),
+        title: h.title.clone(),
+        redirect: h.redirect.clone(),
+        confirmed: h.confirmed,
+        time_ms: h.time_ms,
+    }
+}
+
+fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, out: Out) {
+    let mut stdout = std::io::stdout().lock();
+    match out {
+        Out::Table => {}
+        Out::Jsonl => {
+            for (r, h) in f.shown_hits() {
+                let _ = writeln!(stdout, "{}", output::json_line(&record(r, h)));
+            }
+            let _ = stdout.flush();
+            return;
+        }
+        Out::Silent => {
+            for (r, _) in f.shown_hits() {
+                let _ = writeln!(stdout, "{}", r.request.url);
+            }
+            let _ = stdout.flush();
+            return;
+        }
+    }
+    drop(stdout);
     if show_header {
         let n = thousands(f.report.tally().words as u64);
         match f.kind {
@@ -95,8 +211,11 @@ fn explain(f: &FolderReport) {
 
 /// The settings that decide which jobs a scan has, for the resume file's plan id. Empty
 /// for a plain scan, so 0.1 resume files still match.
-fn resume_extra(a: &Args) -> String {
+fn resume_extra(a: &Args, targets: &[String]) -> String {
     let mut e = String::new();
+    if targets.len() > 1 {
+        e.push_str(&format!("targets {};", targets.join(" ")));
+    }
     if a.recursion {
         e.push_str(&format!("recursion {} {:?};", a.recursion_depth, a.recursion_status));
     }
@@ -155,7 +274,16 @@ fn main() -> ExitCode {
             eprintln!("note: --target-words reads nothing with --dry-run, which sends nothing");
         }
         let names: Vec<&str> = plan.specs.iter().map(|s| s.name.as_str()).collect();
-        println!("{} requests, markers: {}", thousands(plan.total as u64), names.join(", "));
+        if plan.targets.len() > 1 {
+            println!(
+                "{} requests for each of {} targets, markers: {}; the first target's:",
+                thousands(plan.total as u64),
+                plan.targets.len(),
+                names.join(", ")
+            );
+        } else {
+            println!("{} requests, markers: {}", thousands(plan.total as u64), names.join(", "));
+        }
         for n in 0..plan.total.min(args.show) {
             let r = plan.request(n);
             // as it goes on the wire: percent-encoded, without a fragment
@@ -177,6 +305,22 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let (rate, delay, max_time) = match (args.rate(), args.delay_range(), args.max_time()) {
+        (Ok(r), Ok(d), Ok(m)) => (r, d, m),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return fail(e),
+    };
+    let started = Instant::now();
+    let out = if args.jsonl {
+        Out::Jsonl
+    } else if args.silent {
+        Out::Silent
+    } else {
+        Out::Table
+    };
+    let progress = Arc::new(Progress::default());
+    let status = (!args.quiet && !args.silent && std::io::stderr().is_terminal()).then(|| {
+        Arc::new(StatusLine { progress: progress.clone(), shown: Mutex::new(0), done: AtomicBool::new(false) })
+    });
     let opts = Options {
         concurrency: args.threads,
         timeout: Duration::from_secs(args.timeout),
@@ -184,6 +328,11 @@ fn main() -> ExitCode {
         batch: args.batch,
         proxy: args.proxy.clone(),
         insecure: args.insecure,
+        rate,
+        delay,
+        deadline: max_time.map(|m| started + m),
+        follow_redirects: args.follow_redirects,
+        progress: Some(progress.clone()),
         ..Options::default()
     };
     // a bad proxy is an error before anything is sent
@@ -196,7 +345,7 @@ fn main() -> ExitCode {
         return fail(format!("--replay-proxy: {e}"));
     }
 
-    let extra = resume_extra(&args);
+    let extra = resume_extra(&args, &plan.targets);
     let plan_id = resume::plan_id(&plan, &extra);
     let resume_path = args.resume.clone().unwrap_or_else(|| "fuzztally.resume".into());
     let saved: Option<Saved> = match &args.resume {
@@ -207,7 +356,6 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    let started = Instant::now();
     let mut setup_requests = 0;
     let added: Vec<String> = match &saved {
         Some(s) => s.added.clone(),
@@ -274,14 +422,23 @@ fn main() -> ExitCode {
 
     let target = plan.template.url.clone();
     let url_has_marker = plan.specs.iter().any(|s| target.contains(&s.name));
-    let show_headers = recursion.is_some() || args.backups;
+    let show_headers = recursion.is_some() || args.backups || plan.targets.len() > 1;
+    let ticker = status.as_ref().map(|s| s.start());
     let mut on_folder = |f: &FolderReport| {
+        if let Some(s) = &status {
+            s.clear();
+        }
         for w in &f.report.warnings {
             eprintln!("note: {w}");
         }
-        print_folder(f, url_has_marker, show_headers);
+        print_folder(f, url_has_marker, show_headers, out);
     };
-    let run = match run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, start, &mut on_folder) {
+    let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, start, &mut on_folder);
+    if let (Some(s), Some(t)) = (&status, ticker) {
+        s.done.store(true, Ordering::Relaxed);
+        let _ = t.join();
+    }
+    let run = match result {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
@@ -289,6 +446,9 @@ fn main() -> ExitCode {
     // Totals over every folder.
     let folder_jobs = run.folders.iter().filter(|f| f.kind == JobKind::Folder).count();
     let mut sum = Summary { target: target.clone(), folders: folder_jobs, requests: setup_requests, ..Summary::default() };
+    if plan.targets.len() > 1 {
+        sum.targets = plan.targets.clone();
+    }
     let mut copy_names = 0;
     let mut kinds = 0;
     let mut retried = 0;
@@ -312,20 +472,10 @@ fn main() -> ExitCode {
         retried += t.retried;
         stopped = stopped.or_else(|| f.report.stopped.clone());
         for (r, h) in f.shown_hits() {
-            records.push(Record {
-                method: r.request.method.clone(),
-                url: r.request.url.clone(),
-                status: h.status,
-                size: h.raw_len,
-                words: h.words,
-                lines: h.lines,
-                content_type: h.content_type.clone(),
-                title: h.title.clone(),
-                redirect: h.redirect.clone(),
-                confirmed: h.confirmed,
-            });
+            records.push(record(r, h));
         }
     }
+    let stopped = stopped.or_else(|| run.stopped.clone());
     sum.stopped = stopped.clone();
 
     let kinds_text = if kinds == 1 { "1 kind".to_string() } else { format!("{kinds} kinds") };
@@ -348,14 +498,22 @@ fn main() -> ExitCode {
     if sum.hidden_by_filters > 0 {
         line.push_str(&format!("; {} hidden by your filters", sum.hidden_by_filters));
     }
-    if folder_jobs > 1 {
+    if plan.targets.len() > 1 {
+        line.push_str(&format!("; {} targets", plan.targets.len()));
+    }
+    if folder_jobs > plan.targets.len() {
         line.push_str(&format!("; {folder_jobs} folders"));
     }
     if copy_names > 0 {
         line.push_str(&format!("; {} of the words were old-copy names", thousands(copy_names as u64)));
     }
     line.push_str(&format!("  ({} requests, {:.1} s)", thousands(sum.requests), started.elapsed().as_secs_f64()));
-    println!("{line}");
+    // with --jsonl or --silent, standard output holds only the hits
+    if out == Out::Table {
+        println!("{line}");
+    } else {
+        eprintln!("{line}");
+    }
     if let Some(why) = &stopped {
         eprintln!("stopped: {why}");
     }

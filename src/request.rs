@@ -53,6 +53,62 @@ pub fn parse_header(raw: &str) -> Result<(String, String), String> {
     Ok((name.to_string(), value.trim().to_string()))
 }
 
+/// Headers in a saved request that are not sent as written: the client sets them itself
+/// (the length changes when a word is put in, and replies must not come compressed, as
+/// they are compared as text).
+const SET_BY_CLIENT: &[&str] =
+    &["content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "accept-encoding", "upgrade", "te"];
+
+/// A raw HTTP request, as Burp, ZAP or a browser's "copy as raw" saves it, read into a
+/// template. Returns the template and the names of the headers left out.
+///
+/// The URL is the request target when that is absolute, else `scheme://Host` plus the
+/// target. Line endings may be `\r\n` or `\n`; the body is everything after the first
+/// blank line, as it is.
+pub fn parse_raw(text: &str, scheme: &str) -> Result<(Template, Vec<String>), String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (head, body) = match (text.find("\r\n\r\n"), text.find("\n\n")) {
+        (Some(a), Some(b)) if b < a => (&text[..b], &text[b + 2..]),
+        (Some(a), _) => (&text[..a], &text[a + 4..]),
+        (None, Some(b)) => (&text[..b], &text[b + 2..]),
+        (None, None) => (text, ""),
+    };
+    let mut lines = head.lines().map(|l| l.trim_end_matches('\r'));
+    let first = lines.find(|l| !l.trim().is_empty()).ok_or("the request file is empty")?;
+    let mut parts = first.split_whitespace();
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return Err(format!("the first line '{first}' is not a request line like 'GET /path HTTP/1.1'"));
+    };
+    let mut headers = Vec::new();
+    let mut host = None;
+    let mut dropped = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = parse_header(line).map_err(|e| format!("in the request file: {e}"))?;
+        let lower = k.to_ascii_lowercase();
+        if lower == "host" {
+            host = Some(v);
+        } else if SET_BY_CLIENT.contains(&lower.as_str()) {
+            dropped.push(k);
+        } else {
+            headers.push((k, v));
+        }
+    }
+    let url = if target.starts_with("http://") || target.starts_with("https://") {
+        target.to_string()
+    } else {
+        let host = host.ok_or("the request file has no Host header and a path without a host; put the full URL in the first line")?;
+        if !target.starts_with('/') {
+            return Err(format!("the request target '{target}' must start with / or be a full URL"));
+        }
+        format!("{scheme}://{host}{target}")
+    };
+    let body = (!body.is_empty()).then(|| body.to_string());
+    Ok((Template { method: method.to_string(), url, headers, body }, dropped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +149,33 @@ mod tests {
         assert!(parse_header("nocolon").is_err());
         assert!(parse_header(": v").is_err());
         assert!(parse_header("Bad Name: v").is_err());
+    }
+
+    #[test]
+    fn raw_requests_from_burp() {
+        let raw = "POST /api/login?x=TALLY HTTP/1.1\r\nHost: shop.test:8443\r\nContent-Length: 27\r\nAccept-Encoding: gzip, br\r\nCookie: s=1\r\nContent-Type: application/json\r\n\r\n{\"user\":\"TALLY\",\"p\":\"x\"}";
+        let (t, dropped) = parse_raw(raw, "https").unwrap();
+        assert_eq!(t.method, "POST");
+        assert_eq!(t.url, "https://shop.test:8443/api/login?x=TALLY");
+        assert_eq!(t.headers, vec![("Cookie".into(), "s=1".into()), ("Content-Type".into(), "application/json".into())]);
+        assert_eq!(t.body.as_deref(), Some("{\"user\":\"TALLY\",\"p\":\"x\"}"));
+        assert_eq!(dropped, vec!["Content-Length", "Accept-Encoding"]);
+        // \n line endings, no body, an absolute target, http
+        let (t, _) = parse_raw("GET http://h.test/TALLY HTTP/1.1\nHost: other\n\n", "https").unwrap();
+        assert_eq!((t.url.as_str(), t.body), ("http://h.test/TALLY", None));
+        let (t, _) = parse_raw("GET /TALLY HTTP/2\nHost: h.test\n", "http").unwrap();
+        assert_eq!(t.url, "http://h.test/TALLY");
+        // the body keeps its own blank lines
+        let (t, _) = parse_raw("POST / HTTP/1.1\nHost: h\n\na\n\nb", "https").unwrap();
+        assert_eq!(t.body.as_deref(), Some("a\n\nb"));
+    }
+
+    #[test]
+    fn bad_raw_requests() {
+        assert!(parse_raw("", "https").unwrap_err().contains("empty"));
+        assert!(parse_raw("GET\n", "https").unwrap_err().contains("not a request line"));
+        assert!(parse_raw("GET /x HTTP/1.1\nAccept: */*\n", "https").unwrap_err().contains("no Host header"));
+        assert!(parse_raw("GET x HTTP/1.1\nHost: h\n", "https").unwrap_err().contains("must start with /"));
+        assert!(parse_raw("GET /x HTTP/1.1\nnot a header\n", "https").unwrap_err().contains("in the request file"));
     }
 }

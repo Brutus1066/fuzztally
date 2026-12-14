@@ -15,6 +15,9 @@ pub struct Response {
     pub body: String,
     /// Body length in bytes as received (capped at the read limit).
     pub raw_len: usize,
+    /// Milliseconds from sending the request to the end of the body. Not part of the
+    /// fingerprint: it is shown and can be filtered on.
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +104,7 @@ mod tests {
     use super::*;
 
     fn resp(status: u16, body: &str) -> Response {
-        Response { status, content_type: "text/html; charset=utf-8".into(), location: None, body: body.into(), raw_len: body.len() }
+        Response { status, content_type: "text/html; charset=utf-8".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0 }
     }
 
     #[test]

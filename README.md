@@ -30,6 +30,15 @@ fuzztally -u https://site.test/admin -X TALLY -w methods.txt          # which me
 fuzztally -u "https://site.test/search?TALLY=1" -w params.txt         # which parameters change the page
 ```
 
+A request saved from Burp, ZAP or a browser works too: put the marker in it and pass the file. Several sites with the same path are scanned one after the other, each with its own learning of what "not found" looks like:
+
+```
+fuzztally --request login.txt -w users.txt                            # marker anywhere in the saved request
+fuzztally -u https://a.test/TALLY -u https://b.test/TALLY -w words.txt
+fuzztally --urls-file sites.txt -w words.txt -b "session=abc" --rate 50
+cat words.txt | fuzztally -u https://site.test/TALLY -w - --jsonl | jq -r .url
+```
+
 The same checks apply wherever the marker is. With the marker in the method, random method names show what the site does with a method it does not know (often 405), and only the methods that answer differently are reported. With the marker as a parameter name, random names show the page as it is without one, and only the parameters that change it are reported.
 
 ### Wordlists
@@ -62,6 +71,17 @@ Other things you can do:
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
 | `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
+| `--request FILE` | send a saved raw request, with the marker anywhere in it (`--scheme http` if the site is not HTTPS) |
+| `-u` (repeated), `--urls-file FILE` | several sites with the same path after the host; each one is scanned with its own calibration |
+| `-w -` | read the wordlist from standard input (`-w -:NAME` for a named list) |
+| `--encode LIST` | change each word before sending: `urlencode`, `doubleurlencode`, `base64`, `base64url`, `hex`, `lower`, `upper`, in the order given (`--encode NAME:hex` for another list) |
+| `-b`, `-A` | cookies and the User-Agent, without writing out the headers |
+| `-r` | follow redirects and report the page they end on (off by default, so a redirect to a folder is seen as one) |
+| `--rate N` | at most N requests a second over the whole scan, re-checks and probes included |
+| `--delay 0.1-0.5` | each request waits this long (or a random time in the range) before it is sent |
+| `--max-time 30m` | stop after this long; what is left is saved for `--resume` |
+| `--jsonl`, `--silent` | standard output gets only the hits, one JSON object or one URL per line; the summary goes to standard error |
+| `-q` | no status line (it is only drawn when standard error is a terminal) |
 | `-x URL` | send every request through a proxy: `http://`, `https://`, `socks5://` or `socks5h://` |
 | `--replay-proxy URL` | after the scan, send each hit once through a proxy, so Burp or ZAP gets only the hits |
 | `-k` | accept any TLS certificate, as an intercepting proxy needs |
@@ -72,7 +92,7 @@ Other things you can do:
 | `--resume FILE` | finish what an earlier scan left over, `--recursion` and `--backups` included |
 | `-t`, `--timeout`, `--retries` | threads (20), seconds per reply (10), retry rounds (3) |
 
-Filter fields: `status`, `size`, `words`, `lines`, `type`, `title`, `redirect`, `body`, `word`. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets. Hidden hits are still counted, and the summary says how many.
+Filter fields: `status`, `size`, `words`, `lines`, `time` (milliseconds the reply took), `type`, `title`, `redirect`, `body`, `word`. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets. Hidden hits are still counted, and the summary says how many.
 
 Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped.
 
@@ -90,7 +110,7 @@ Words added by `--target-words` are scanned and counted like your own, and kept 
 
 ## How it compares
 
-I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each; the fuzztally column is from 0.2.0. The cell is "runs where the tool reported exactly the real pages".
+I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each; the fuzztally column is from 0.4.0 (the same in every cell as 0.2.0). The cell is "runs where the tool reported exactly the real pages".
 
 | Scenario | fuzztally | ffuf 2.3.0 | ffuf -ac | feroxbuster 2.14.0 |
 |---|---|---|---|---|
@@ -104,7 +124,7 @@ I wrote a test server with ten situations where content-discovery tools go wrong
 | block page (200) mid-scan | 5/5 | 0/5 (up to 6 false hits) | 0/5 (up to 10 false hits) | 0/5 (up to 10 false hits) |
 | folder redirect, no recursion | 5/5 | 5/5 | 5/5 | 5/5 |
 
-Speed run, 5,002 words against a plain site (median of 5, all four tools in the same session, fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so 0.2.0 was timed against 0.1.0 instead, alternating, seven runs each on a fresh server: 1.34 s against 1.30 s (median), the same within the spread of the runs.
+Speed run, 5,002 words against a plain site (median of 5, all four tools in the same session, fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so 0.2.0 was timed against 0.1.0 instead, alternating, seven runs each on a fresh server: 1.34 s against 1.30 s (median), the same within the spread of the runs. 0.4.0 against 0.3.0 the same way, twelve runs each: 2.00 s against 2.03 s. In that session one run of each version took 88 s, because the test server opens a new connection for every request and Windows ran out of connection ports; the medians leave them out.
 
 What this does and does not show:
 
@@ -120,7 +140,9 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 
 - `--target-words` reads the page being scanned, `robots.txt` and the sitemaps once, before the scan. It does not read pages found during the scan, or JavaScript files.
 - `--recursion` needs the marker at the very end of the URL, and `--backups` needs it in the path; both work with one wordlist.
-- There is no login handling. Pass cookies or tokens with `-H`.
+- There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
+- Hits are printed when each folder is finished, not one by one: every hit is asked for again after its batch passes the drift check, and only then is it known to be real. The status line counts them as they pass.
+- Several targets must have the same path after the host. `--rate` and `--delay` apply to the whole run, one target after another, not to each target separately.
 - Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. They are named and left out, never sent changed.
 
 ## Licence

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+More control over what is sent and how fast, for the same accounting of every word.
+
+- A status line while the scan runs, on standard error when it is a terminal: words done in the current folder, requests a second, hits so far, words waiting for a retry and time left. `-q` turns it off.
+- `--rate N` sends at most N requests a second over the whole scan. Probes, re-checks and retries count too, so the cap holds; slowing down after 429 and 503 still works on top of it. `--delay` waits a fixed or random time before each request.
+- `--max-time` stops the scan after a time like `30m`; what is left is saved, and `--resume` finishes it.
+- `--request FILE` reads a raw request saved from Burp, ZAP or a browser, with the marker anywhere in it. Content-Length, Accept-Encoding and the connection headers are set by fuzztally itself, and a note says so.
+- Several targets: `-u` more than once, or `--urls-file`. Each gets its own calibration; a site that answers everything with 200 cannot hide the real pages of another. The resume file covers all of them.
+- `-w -` reads a wordlist from standard input. `--encode` changes every word before it is sent (URL encoding, base64, hex, lower and upper case, in any order).
+- `-b` for cookies and `-A` for the User-Agent. `-r` follows redirects and reports the page reached.
+- `--jsonl` and `--silent` leave standard output to the hits, one JSON object or one URL per line, for piping into other tools.
+- Response time: shown in JSON and CSV results as `time_ms`, and a `time` field in `--match` and `--filter` (`--match 'time > 2000'`).
+
 ## 0.3.0
 
 - Words now reach the server exactly as written, or are not sent and are named. 0.2 let the URL parser change some words before sending: `../x` went as `/x`, `%2e%2e//site` as `//site`, `admin#top` as `/admin`, so the reply was reported under a word that was never asked for. Now every word is checked before the scan; those the parser would change (a `.` or `..` part, also written `%2e`, a `#`, a `\`, a tab) are listed in a note and left out. Spaces and other characters are still percent-encoded, which does not change the path.

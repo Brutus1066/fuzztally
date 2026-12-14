@@ -11,17 +11,32 @@ use clap::Parser;
 #[derive(Parser, Debug)]
 #[command(name = "fuzztally", version, about, long_about = None)]
 pub struct Args {
-    /// Target URL, with the marker in it, e.g. https://site.test/TALLY
-    #[arg(short = 'u', long)]
-    pub url: String,
+    /// Target URL, with the marker in it, e.g. https://site.test/TALLY. Repeat for several
+    /// sites; they must have the same path after the host
+    #[arg(short = 'u', long = "url", required_unless_present_any = ["urls_file", "request"])]
+    pub urls: Vec<String>,
 
-    /// Wordlist, as `file` (uses the default marker) or `file:NAME`. Repeat for several lists.
-    #[arg(short = 'w', long = "wordlist", required = true)]
+    /// A file of target URLs, one per line (same rules as several -u)
+    #[arg(long, value_name = "FILE")]
+    pub urls_file: Option<String>,
+
+    /// A raw HTTP request saved from Burp, ZAP or a browser, with the marker anywhere in it
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["urls", "urls_file", "method", "data"])]
+    pub request: Option<String>,
+
+    /// With --request: http or https, when the file's first line has only a path
+    /// (default https)
+    #[arg(long, value_parser = ["http", "https"])]
+    pub scheme: Option<String>,
+
+    /// Wordlist, as `file` (uses the default marker) or `file:NAME`; `-` reads it from
+    /// standard input. Repeat for several lists.
+    #[arg(short = 'w', long = "wordlist", required = true, allow_hyphen_values = true)]
     pub wordlists: Vec<String>,
 
     /// HTTP method (may contain a marker)
-    #[arg(short = 'X', long, default_value = "GET")]
-    pub method: String,
+    #[arg(short = 'X', long)]
+    pub method: Option<String>,
 
     /// Extra header `Name: value`. Repeat for several.
     #[arg(short = 'H', long = "header")]
@@ -30,6 +45,14 @@ pub struct Args {
     /// Request body (may contain a marker)
     #[arg(short = 'd', long)]
     pub data: Option<String>,
+
+    /// Cookies, like 'session=abc; theme=dark' (sent as the Cookie header)
+    #[arg(short = 'b', long = "cookie", value_name = "COOKIES")]
+    pub cookie: Option<String>,
+
+    /// The User-Agent header (default: fuzztally/VERSION)
+    #[arg(short = 'A', long = "user-agent", value_name = "TEXT")]
+    pub user_agent: Option<String>,
 
     /// How several wordlists are combined
     #[arg(long, value_enum, default_value = "clusterbomb")]
@@ -44,6 +67,12 @@ pub struct Args {
     #[arg(short = 'e', long, value_name = "LIST")]
     pub extensions: Option<String>,
 
+    /// Change every word of a list before it is sent: `urlencode,base64` (the default
+    /// marker's list) or `NAME:hex`. Encoders: urlencode, doubleurlencode, base64,
+    /// base64url, hex, lower, upper; applied in the order given. Repeat for other lists.
+    #[arg(long, value_name = "[NAME:]LIST")]
+    pub encode: Vec<String>,
+
     /// Skip wordlist lines that start with `#`
     #[arg(long)]
     pub ignore_comments: bool,
@@ -55,6 +84,23 @@ pub struct Args {
     /// Seconds to wait for each reply
     #[arg(long, default_value_t = 10)]
     pub timeout: u64,
+
+    /// At most this many requests per second, over the whole scan
+    #[arg(long, value_name = "N")]
+    pub rate: Option<f64>,
+
+    /// Each request waits this long before it is sent: seconds, or a random time in a
+    /// range like 0.1-0.5
+    #[arg(long, value_name = "SECONDS")]
+    pub delay: Option<String>,
+
+    /// Stop after this long, like 90s, 30m or 2h; what is left is saved for --resume
+    #[arg(long, value_name = "TIME")]
+    pub max_time: Option<String>,
+
+    /// Follow redirects (up to 10) and report the page they end on
+    #[arg(short = 'r', long)]
+    pub follow_redirects: bool,
 
     /// Words between drift checks. 0 means max(1000, 50 x threads)
     #[arg(long, default_value_t = 0)]
@@ -69,7 +115,7 @@ pub struct Args {
     pub resume: Option<String>,
 
     /// Show only hits where this expression is true, e.g. 'status = 200 and size > 500'.
-    /// Fields: status, size, words, lines, type, title, redirect, body, word.
+    /// Fields: status, size, words, lines, time (ms), type, title, redirect, body, word.
     #[arg(long = "match", value_name = "EXPR")]
     pub match_expr: Vec<String>,
 
@@ -133,6 +179,20 @@ pub struct Args {
     #[arg(short = 'k', long)]
     pub insecure: bool,
 
+    /// No status line while the scan runs
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+
+    /// Print each hit as one line of JSON on standard output (the summary goes to
+    /// standard error), for piping into other tools
+    #[arg(long, conflicts_with = "silent")]
+    pub jsonl: bool,
+
+    /// Print only the URL of each hit on standard output (the summary goes to standard
+    /// error)
+    #[arg(long)]
+    pub silent: bool,
+
     /// Write the hits to a file
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,
@@ -183,6 +243,38 @@ impl Args {
         Ok(f)
     }
 
+    /// --delay as a range of durations.
+    pub fn delay_range(&self) -> Result<Option<(std::time::Duration, std::time::Duration)>, String> {
+        let Some(raw) = &self.delay else { return Ok(None) };
+        let bad = || format!("--delay: '{raw}' is not a number of seconds or a range like 0.1-0.5");
+        let secs = |s: &str| -> Result<std::time::Duration, String> {
+            let v: f64 = s.trim().parse().map_err(|_| bad())?;
+            if !v.is_finite() || !(0.0..=3600.0).contains(&v) {
+                return Err(bad());
+            }
+            Ok(std::time::Duration::from_secs_f64(v))
+        };
+        let (lo, hi) = match raw.split_once('-') {
+            Some((a, b)) => (secs(a)?, secs(b)?),
+            None => (secs(raw)?, secs(raw)?),
+        };
+        if lo > hi { Err(bad()) } else { Ok(Some((lo, hi))) }
+    }
+
+    /// --max-time as a duration.
+    pub fn max_time(&self) -> Result<Option<std::time::Duration>, String> {
+        let Some(raw) = &self.max_time else { return Ok(None) };
+        parse_duration(raw).map(Some).ok_or_else(|| format!("--max-time: '{raw}' is not a time like 90s, 30m or 2h"))
+    }
+
+    /// --rate, checked.
+    pub fn rate(&self) -> Result<Option<f64>, String> {
+        match self.rate {
+            Some(r) if !(r.is_finite() && r > 0.0) => Err(format!("--rate must be a number above 0, not {r}")),
+            r => Ok(r),
+        }
+    }
+
     /// The status ranges from --recursion-status.
     pub fn recursion_ranges(&self) -> Result<Vec<(u16, u16)>, String> {
         let Some(list) = &self.recursion_status else { return Ok(vec![]) };
@@ -196,5 +288,75 @@ impl Args {
                 if a > b { Err(bad()) } else { Ok((a, b)) }
             })
             .collect()
+    }
+}
+
+/// `90s`, `30m`, `2h`, `1h30m`, or a plain number of seconds.
+pub fn parse_duration(raw: &str) -> Option<std::time::Duration> {
+    let raw = raw.trim();
+    if let Ok(n) = raw.parse::<u64>() {
+        return (n > 0).then(|| std::time::Duration::from_secs(n));
+    }
+    let mut total = 0u64;
+    let mut num = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: u64 = num.parse().ok()?;
+        num.clear();
+        total = total.checked_add(n.checked_mul(match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            _ => return None,
+        })?)?;
+    }
+    (num.is_empty() && total > 0).then(|| std::time::Duration::from_secs(total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_duration("30m"), Some(Duration::from_secs(1800)));
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("45"), Some(Duration::from_secs(45)));
+        for bad in ["", "0", "0s", "m", "10x", "1.5h", "10m5"] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn delays_and_rates() {
+        let a = |extra: &[&str]| {
+            let mut v = vec!["fuzztally", "-u", "http://h/TALLY", "-w", "w.txt"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v).unwrap()
+        };
+        assert_eq!(a(&["--delay", "0.5"]).delay_range().unwrap(), Some((Duration::from_millis(500), Duration::from_millis(500))));
+        assert_eq!(a(&["--delay", "0.1-0.3"]).delay_range().unwrap(), Some((Duration::from_millis(100), Duration::from_millis(300))));
+        for bad in ["0.3-0.1", "x", "-1", "1-", "nan", "4000"] {
+            assert!(a(&[&format!("--delay={bad}")]).delay_range().is_err(), "{bad}");
+        }
+        assert_eq!(a(&["--rate", "2.5"]).rate().unwrap(), Some(2.5));
+        assert!(a(&["--rate", "0"]).rate().is_err());
+        assert!(a(&["--max-time", "soon"]).max_time().is_err());
+    }
+
+    #[test]
+    fn request_file_excludes_url_method_and_body() {
+        let parse = |v: &[&str]| Args::try_parse_from([&["fuzztally"], v].concat());
+        assert!(parse(&["--request", "r.txt", "-w", "w"]).is_ok());
+        assert!(parse(&["--request", "r.txt", "-u", "http://h/", "-w", "w"]).is_err());
+        assert!(parse(&["--request", "r.txt", "-X", "PUT", "-w", "w"]).is_err());
+        assert!(parse(&["-w", "w"]).is_err(), "a target is needed");
+        assert!(parse(&["--urls-file", "u.txt", "-w", "w"]).is_ok());
+        assert!(parse(&["-u", "http://h/TALLY", "-w", "w", "--jsonl", "--silent"]).is_err());
     }
 }

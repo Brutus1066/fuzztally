@@ -59,8 +59,9 @@ pub struct Start {
 }
 
 impl Start {
+    /// One folder job for each target, in the order given.
     pub fn fresh(plan: &Plan) -> Start {
-        Start { jobs: vec![Job::folder(plan.template.url.clone(), 0)], done: vec![] }
+        Start { jobs: plan.targets.iter().map(|t| Job::folder(t.clone(), 0)).collect(), done: vec![] }
     }
 }
 
@@ -92,6 +93,9 @@ pub struct Run {
     pub folders: Vec<FolderReport>,
     /// Jobs found but not started because the scan stopped first.
     pub not_scanned: Vec<Job>,
+    /// Why jobs were not started, when the run itself stopped them (the time limit was
+    /// reached between two jobs).
+    pub stopped: Option<String>,
 }
 
 pub struct Recursion {
@@ -106,6 +110,7 @@ pub fn view_of<'a>(r: &'a WordResult, h: &'a Hit) -> View<'a> {
         size: h.raw_len,
         words: h.words,
         lines: h.lines,
+        time_ms: h.time_ms,
         content_type: &h.content_type,
         title: h.title.as_deref().unwrap_or(""),
         redirect: h.redirect.as_deref().unwrap_or(""),
@@ -245,14 +250,29 @@ pub fn run(
         }
     }
     let mut stopped = false;
+    let progress = opts.progress.clone();
+    let known = |n: usize| {
+        if let Some(p) = &progress {
+            p.jobs_known.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    known(queue.len());
 
     while let Some(job) = queue.pop_front() {
+        if !stopped && opts.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            stopped = true;
+            run.stopped = Some("the time limit (--max-time) was reached".into());
+        }
         if stopped {
             run.not_scanned.push(job);
             continue;
         }
         let report = scan_blocking(plan_for(plan, &job), opts.clone(), job.only.clone())?;
         stopped = report.stopped.is_some();
+        if let Some(p) = &progress {
+            p.jobs_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let queued_before = queue.len();
 
         let mut shown = Vec::new();
         let mut hidden = 0;
@@ -289,6 +309,7 @@ pub fn run(
                 }
             }
         }
+        known(queue.len() - queued_before);
         on_folder(&fr);
         run.folders.push(fr);
     }
@@ -315,6 +336,7 @@ mod tests {
             lines: 0,
             body: String::new(),
             confirmed: true,
+            time_ms: 0,
         }
     }
 

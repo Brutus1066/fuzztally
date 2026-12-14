@@ -33,6 +33,8 @@ pub struct Record {
     pub title: Option<String>,
     pub redirect: Option<String>,
     pub confirmed: bool,
+    /// Milliseconds the first reply took.
+    pub time_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub struct Summary {
     pub requests: u64,
     pub folders: usize,
     pub stopped: Option<String>,
+    /// Every target, when more than one was scanned.
+    pub targets: Vec<String>,
 }
 
 pub fn render(format: Format, summary: &Summary, records: &[Record]) -> String {
@@ -59,25 +63,30 @@ pub fn render(format: Format, summary: &Summary, records: &[Record]) -> String {
     }
 }
 
+fn record_json(r: &Record) -> serde_json::Value {
+    json!({
+        "method": r.method,
+        "url": r.url,
+        "status": r.status,
+        "size": r.size,
+        "words": r.words,
+        "lines": r.lines,
+        "content_type": r.content_type,
+        "title": r.title,
+        "redirect": r.redirect,
+        "confirmed": r.confirmed,
+        "time_ms": r.time_ms,
+    })
+}
+
+/// One hit as a single line of JSON, for `--jsonl`.
+pub fn json_line(r: &Record) -> String {
+    serde_json::to_string(&record_json(r)).expect("a json value always serialises")
+}
+
 fn json_doc(s: &Summary, records: &[Record]) -> String {
-    let results: Vec<_> = records
-        .iter()
-        .map(|r| {
-            json!({
-                "method": r.method,
-                "url": r.url,
-                "status": r.status,
-                "size": r.size,
-                "words": r.words,
-                "lines": r.lines,
-                "content_type": r.content_type,
-                "title": r.title,
-                "redirect": r.redirect,
-                "confirmed": r.confirmed,
-            })
-        })
-        .collect();
-    let doc = json!({
+    let results: Vec<_> = records.iter().map(record_json).collect();
+    let mut doc = json!({
         "tool": concat!("fuzztally ", env!("CARGO_PKG_VERSION")),
         "target": s.target,
         "summary": {
@@ -95,6 +104,9 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
         },
         "results": results,
     });
+    if !s.targets.is_empty() {
+        doc["targets"] = json!(s.targets);
+    }
     let mut out = serde_json::to_string_pretty(&doc).expect("a json value always serialises");
     out.push('\n');
     out
@@ -115,7 +127,7 @@ fn csv_cell(cell: &str) -> String {
 }
 
 fn csv(records: &[Record]) -> String {
-    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed\r\n");
+    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms\r\n");
     for r in records {
         let cells = [
             r.status.to_string(),
@@ -128,6 +140,7 @@ fn csv(records: &[Record]) -> String {
             defuse(r.title.as_deref().unwrap_or("")),
             defuse(r.redirect.as_deref().unwrap_or("")),
             r.confirmed.to_string(),
+            r.time_ms.to_string(),
         ];
         out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
         out.push_str("\r\n");
@@ -178,6 +191,7 @@ mod tests {
             title: Some(title.into()),
             redirect: None,
             confirmed: true,
+            time_ms: 42,
         }
     }
 
@@ -199,6 +213,11 @@ mod tests {
         assert_eq!(v["results"][0]["title"], "Admin \"login\"");
         assert_eq!(v["results"][0]["redirect"], serde_json::Value::Null);
         assert!(v["summary"]["stopped"].is_null());
+        assert_eq!(v["results"][0]["time_ms"], 42);
+        assert!(v.get("targets").is_none(), "only with several targets");
+        let line = json_line(&rec("x"));
+        assert!(!line.contains('\n'));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap()["url"], "https://s.test/admin");
     }
 
     #[test]

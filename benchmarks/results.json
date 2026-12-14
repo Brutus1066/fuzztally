@@ -13,7 +13,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16818475723266602,
+    "seconds": 0.171525239944458,
     "words": 37
    },
    {
@@ -25,7 +25,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15845775604248047,
+    "seconds": 0.15028071403503418,
     "words": 37
    },
    {
@@ -37,7 +37,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15401601791381836,
+    "seconds": 0.17659425735473633,
     "words": 37
    },
    {
@@ -49,7 +49,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16108179092407227,
+    "seconds": 0.19173169136047363,
     "words": 37
    },
    {
@@ -61,7 +61,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.18633031845092773,
+    "seconds": 0.16533803939819336,
     "words": 37
    }
   ]
@@ -646,7 +646,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16985344886779785,
+    "seconds": 0.16581106185913086,
     "words": 37
    },
    {
@@ -658,7 +658,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1838991641998291,
+    "seconds": 0.17554450035095215,
     "words": 37
    },
    {
@@ -670,7 +670,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16222357749938965,
+    "seconds": 0.17570710182189941,
     "words": 37
    },
    {
@@ -682,7 +682,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16987204551696777,
+    "seconds": 0.16723275184631348,
     "words": 37
    },
    {
@@ -694,7 +694,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.17326807975769043,
+    "seconds": 0.1510763168334961,
     "words": 37
    }
   ]
@@ -1279,7 +1279,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.17455577850341797,
+    "seconds": 0.16641473770141602,
     "words": 37
    },
    {
@@ -1291,7 +1291,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16822171211242676,
+    "seconds": 0.1414318084716797,
     "words": 37
    },
    {
@@ -1303,7 +1303,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.18260908126831055,
+    "seconds": 0.16738462448120117,
     "words": 37
    },
    {
@@ -1315,7 +1315,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15441513061523438,
+    "seconds": 0.14217758178710938,
     "words": 37
    },
    {
@@ -1327,7 +1327,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.18047571182250977,
+    "seconds": 0.16054415702819824,
     "words": 37
    }
   ]
@@ -1547,7 +1547,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16451525688171387,
+    "seconds": 0.18243718147277832,
     "words": 37
    },
    {
@@ -1559,7 +1559,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.20590710639953613,
+    "seconds": 0.16869187355041504,
     "words": 37
    },
    {
@@ -1571,7 +1571,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.16683554649353027,
+    "seconds": 0.17555952072143555,
     "words": 37
    },
    {
@@ -1583,7 +1583,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.15891075134277344,
+    "seconds": 0.14075088500976562,
     "words": 37
    },
    {
@@ -1595,7 +1595,7 @@
     "exact": true,
     "warned": false,
     "requests": 47,
-    "seconds": 0.1670057773590088,
+    "seconds": 0.18180584907531738,
     "words": 37
    }
   ]
@@ -1813,7 +1813,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.1536269187927246,
+    "seconds": 0.1360945701599121,
     "words": 36
    },
    {
@@ -1823,7 +1823,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.12977957725524902,
+    "seconds": 0.1512453556060791,
     "words": 36
    },
    {
@@ -1833,7 +1833,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.14318490028381348,
+    "seconds": 0.11276078224182129,
     "words": 36
    },
    {
@@ -1843,7 +1843,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.127532958984375,
+    "seconds": 0.15183258056640625,
     "words": 36
    },
    {
@@ -1853,7 +1853,7 @@
     "exact": true,
     "warned": false,
     "requests": 43,
-    "seconds": 0.15189385414123535,
+    "seconds": 0.15891480445861816,
     "words": 36
    }
   ]
@@ -2413,7 +2413,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.519726514816284,
+    "seconds": 4.474539756774902,
     "words": 37
    },
    {
@@ -2425,7 +2425,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.516315937042236,
+    "seconds": 4.4966981410980225,
     "words": 37
    },
    {
@@ -2437,7 +2437,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.506287097930908,
+    "seconds": 4.477548599243164,
     "words": 37
    },
    {
@@ -2449,7 +2449,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.577576398849487,
+    "seconds": 4.4486284255981445,
     "words": 37
    },
    {
@@ -2461,7 +2461,7 @@
     "exact": true,
     "warned": false,
     "requests": 143,
-    "seconds": 4.535788059234619,
+    "seconds": 4.489844083786011,
     "words": 37
    }
   ]
@@ -2681,7 +2681,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.5932521820068359,
+    "seconds": 0.7081289291381836,
     "words": 37
    },
    {
@@ -2693,7 +2693,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 0.9296252727508545,
+    "seconds": 0.6182365417480469,
     "words": 37
    },
    {
@@ -2705,7 +2705,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 1.417492151260376,
+    "seconds": 0.619720458984375,
     "words": 37
    },
    {
@@ -2717,7 +2717,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 1.21773362159729,
+    "seconds": 0.8973298072814941,
     "words": 37
    },
    {
@@ -2729,7 +2729,7 @@
     "exact": true,
     "warned": false,
     "requests": 63,
-    "seconds": 1.550609827041626,
+    "seconds": 0.9249494075775146,
     "words": 37
    }
   ]
@@ -3103,56 +3103,56 @@
     "extra": [],
     "exact": true,
     "warned": false,
-    "requests": 78,
-    "seconds": 0.4491746425628662,
-    "words": 37
-   },
-   {
-    "found": [
-     "/block/hit"
-    ],
-    "missed": [],
-    "extra": [],
-    "exact": true,
-    "warned": false,
-    "requests": 78,
-    "seconds": 0.47432851791381836,
-    "words": 37
-   },
-   {
-    "found": [
-     "/block/hit"
-    ],
-    "missed": [],
-    "extra": [],
-    "exact": true,
-    "warned": false,
-    "requests": 78,
-    "seconds": 0.48209071159362793,
-    "words": 37
-   },
-   {
-    "found": [
-     "/block/hit"
-    ],
-    "missed": [],
-    "extra": [],
-    "exact": true,
-    "warned": false,
-    "requests": 78,
-    "seconds": 0.47824931144714355,
-    "words": 37
-   },
-   {
-    "found": [
-     "/block/hit"
-    ],
-    "missed": [],
-    "extra": [],
-    "exact": true,
-    "warned": false,
     "requests": 105,
-    "seconds": 0.23404979705810547,
+    "seconds": 0.25205469131469727,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 107,
+    "seconds": 0.26488518714904785,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 78,
+    "seconds": 0.48835110664367676,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 78,
+    "seconds": 0.44387030601501465,
+    "words": 37
+   },
+   {
+    "found": [
+     "/block/hit"
+    ],
+    "missed": [],
+    "extra": [],
+    "exact": true,
+    "warned": false,
+    "requests": 78,
+    "seconds": 0.456512451171875,
     "words": 37
    }
   ]
@@ -3647,7 +3647,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.1501312255859375,
+    "seconds": 0.18087387084960938,
     "words": 37
    },
    {
@@ -3659,7 +3659,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.18155217170715332,
+    "seconds": 0.1676502227783203,
     "words": 37
    },
    {
@@ -3671,7 +3671,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.17182493209838867,
+    "seconds": 0.19087672233581543,
     "words": 37
    },
    {
@@ -3683,7 +3683,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.17045879364013672,
+    "seconds": 0.17316913604736328,
     "words": 37
    },
    {
@@ -3695,7 +3695,7 @@
     "exact": true,
     "warned": false,
     "requests": 46,
-    "seconds": 0.1669294834136963,
+    "seconds": 0.16745710372924805,
     "words": 37
    }
   ]
@@ -3916,7 +3916,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.234776496887207,
+    "seconds": 1.9746925830841064,
     "words": 5002
    },
    {
@@ -3929,7 +3929,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.6204633712768555,
+    "seconds": 1.698232889175415,
     "words": 5002
    },
    {
@@ -3942,7 +3942,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.441535472869873,
+    "seconds": 1.7901906967163086,
     "words": 5002
    },
    {
@@ -3955,7 +3955,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.2394518852233887,
+    "seconds": 1.5217652320861816,
     "words": 5002
    },
    {
@@ -3968,7 +3968,7 @@
     "exact": true,
     "warned": false,
     "requests": 5017,
-    "seconds": 1.601046085357666,
+    "seconds": 1.497856855392456,
     "words": 5002
    }
   ]

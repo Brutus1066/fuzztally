@@ -20,7 +20,7 @@ use crate::request::Request;
 use futures_util::StreamExt;
 use futures_util::stream;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -53,6 +53,35 @@ pub struct Options {
     pub proxy: Option<String>,
     /// Accept any TLS certificate, as an intercepting proxy needs.
     pub insecure: bool,
+    /// At most this many requests per second, over every request of the scan (probes and
+    /// re-checks included). Backing off after 429/503 still slows down further.
+    pub rate: Option<f64>,
+    /// Each request waits a random time in this range before it is sent.
+    pub delay: Option<(Duration, Duration)>,
+    /// Stop the scan at this moment; what is left goes to the resume file.
+    pub deadline: Option<Instant>,
+    /// Follow redirects (up to 10) and report the page they end on.
+    pub follow_redirects: bool,
+    /// Counters for a status line. Shared by every job of a run.
+    pub progress: Option<Arc<Progress>>,
+}
+
+/// Live counters, read by the status line while a scan runs.
+#[derive(Debug, Default)]
+pub struct Progress {
+    /// Words in the job running now, and how many of them have a first answer.
+    pub job_words: AtomicUsize,
+    pub job_done: AtomicUsize,
+    /// Jobs finished, and jobs known so far (recursion adds more as it goes).
+    pub jobs_done: AtomicUsize,
+    pub jobs_known: AtomicUsize,
+    /// Every request sent, over all jobs.
+    pub requests: AtomicU64,
+    /// Hits that passed their batch's re-check, over all jobs (the final count can be
+    /// lower: a page learned later can still explain one).
+    pub hits: AtomicUsize,
+    /// First tries that got no usable answer (they are retried later).
+    pub errors: AtomicUsize,
 }
 
 impl Default for Options {
@@ -67,6 +96,11 @@ impl Default for Options {
             recovery_wait: Duration::from_secs(60),
             proxy: None,
             insecure: false,
+            rate: None,
+            delay: None,
+            deadline: None,
+            follow_redirects: false,
+            progress: None,
         }
     }
 }
@@ -85,6 +119,8 @@ pub struct Hit {
     pub body: String,
     /// False when the second request for this word failed, so it was seen only once.
     pub confirmed: bool,
+    /// Milliseconds the first reply took, from sending to the end of the body.
+    pub time_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +316,8 @@ struct Gate {
 }
 
 struct GateState {
+    /// Never closer than this: 1 / --rate.
+    min_gap: Duration,
     gap: Duration,
     next: Instant,
     pause_until: Instant,
@@ -287,16 +325,19 @@ struct GateState {
 }
 
 impl Gate {
-    fn new() -> Gate {
+    fn new(rate: Option<f64>) -> Gate {
         let now = Instant::now();
-        Gate { state: Mutex::new(GateState { gap: Duration::ZERO, next: now, pause_until: now, refused_streak: 0 }) }
+        let min_gap = rate.filter(|r| *r > 0.0).map_or(Duration::ZERO, |r| Duration::from_secs_f64(1.0 / r));
+        Gate { state: Mutex::new(GateState { min_gap, gap: Duration::ZERO, next: now, pause_until: now, refused_streak: 0 }) }
     }
 
+    /// The moment this request may go. Slots are handed out one by one, each at least the
+    /// gap after the one before, so the cap holds however many requests are in flight.
     async fn wait(&self) {
         let slot = {
             let mut s = self.state.lock().unwrap();
             let start = Instant::now().max(s.next).max(s.pause_until);
-            s.next = start + s.gap;
+            s.next = start + s.gap.max(s.min_gap);
             start
         };
         tokio::time::sleep_until(slot.into()).await;
@@ -347,6 +388,9 @@ struct Engine {
     /// Calibration probes that got an answer, and the last failure reason.
     calibration_answers: AtomicU64,
     last_error: Mutex<Option<String>>,
+    /// True during the end-of-scan retry rounds, which the status line does not count
+    /// as new words.
+    retrying: AtomicBool,
 }
 
 impl Engine {
@@ -415,8 +459,15 @@ impl Engine {
         if let Some(body) = &req.body {
             b = b.body(body.clone());
         }
+        if let Some((lo, hi)) = self.opts.delay {
+            let span = hi.saturating_sub(lo).as_millis() as u64;
+            tokio::time::sleep(lo + Duration::from_millis(fastrand::u64(0..=span))).await;
+        }
         self.gate.wait().await;
         self.requests.fetch_add(1, Ordering::Relaxed);
+        if let Some(p) = &self.opts.progress {
+            p.requests.fetch_add(1, Ordering::Relaxed);
+        }
         let result = self.receive(b).await;
         if let Err(e) = &result {
             *self.last_error.lock().unwrap() = Some(e.clone());
@@ -425,8 +476,19 @@ impl Engine {
     }
 
     async fn receive(&self, b: reqwest::RequestBuilder) -> Result<Response, String> {
-        let mut resp = b.send().await.map_err(|e| describe(&e))?;
+        let sent = Instant::now();
+        let (b, asked) = match b.build_split() {
+            (client, Ok(req)) => {
+                let url = req.url().clone();
+                (client.execute(req), url)
+            }
+            (_, Err(e)) => return Err(describe(&e)),
+        };
+        let mut resp = b.await.map_err(|e| describe(&e))?;
         let status = resp.status().as_u16();
+        // With --follow-redirects the reply is the page the redirects ended on; where that
+        // is stands in the redirect field, so it is shown and compared like a Location.
+        let landed = (resp.url() != &asked).then(|| resp.url().to_string());
         let header = |name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         if status == 429 || status == 503 {
             let retry_after = header(reqwest::header::RETRY_AFTER)
@@ -441,7 +503,7 @@ impl Engine {
             return Err(format!("refused with HTTP {status}"));
         }
         let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
-        let location = header(reqwest::header::LOCATION);
+        let location = landed.or_else(|| header(reqwest::header::LOCATION));
         let mut body = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
             let room = self.opts.max_body - body.len();
@@ -457,6 +519,7 @@ impl Engine {
             location,
             raw_len: body.len(),
             body: String::from_utf8_lossy(&body).into_owned(),
+            elapsed_ms: sent.elapsed().as_millis() as u64,
         })
     }
 
@@ -685,6 +748,7 @@ impl Engine {
             lines: first.body.lines().count(),
             body: first.body.chars().take(64 * 1024).collect(),
             confirmed,
+            time_ms: first.elapsed_ms,
         };
         match again {
             Err(_) => done(Outcome::Found(hit(false)), Some(fp.clone())),
@@ -712,7 +776,16 @@ async fn run_words(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<WordRe
         })
         .buffer_unordered(engine.opts.concurrency.max(1));
     while let Some(joined) = jobs.next().await {
-        out.push(joined.map_err(|e| format!("internal error: {e}"))?);
+        let r = joined.map_err(|e| format!("internal error: {e}"))?;
+        if let Some(p) = &engine.opts.progress
+            && !engine.retrying.load(Ordering::Relaxed)
+        {
+            p.job_done.fetch_add(1, Ordering::Relaxed);
+            if matches!(r.outcome, Outcome::Unanswered(_)) {
+                p.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        out.push(r);
     }
     Ok(out)
 }
@@ -757,6 +830,10 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
                 // Two requests that both landed inside a block window agree with each
                 // other, so every hit is asked once more now that the target looks normal.
                 engine.reverify_hits(&mut results).await;
+                if let Some(p) = &engine.opts.progress {
+                    let hits = results.iter().filter(|r| matches!(r.outcome, Outcome::Found(_))).count();
+                    p.hits.fetch_add(hits, Ordering::Relaxed);
+                }
                 out.extend(results);
                 break;
             }
@@ -776,7 +853,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
 /// used, not even one set in the environment, so the scan goes where the URL says.
 pub fn build_client(opts: &Options, proxy: Option<&str>) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(if opts.follow_redirects { reqwest::redirect::Policy::limited(10) } else { reqwest::redirect::Policy::none() })
         .timeout(opts.timeout)
         .user_agent(concat!("fuzztally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(opts.insecure)
@@ -830,6 +907,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 /// Scans `indices` (all words when `None`).
 pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
     let client = build_client(&opts, opts.proxy.as_deref())?;
+    let opts_rate = opts.rate;
     let probe_marker = plan.specs.iter().position(|s| plan.template.url.contains(&s.name)).unwrap_or(0);
     let indices: Vec<usize> = indices.unwrap_or_else(|| (0..plan.total).collect());
     let engine = Arc::new(Engine {
@@ -842,12 +920,24 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         calibrated: Mutex::new(HashMap::new()),
         requests: AtomicU64::new(0),
         warnings: Mutex::new(Vec::new()),
-        gate: Gate::new(),
+        gate: Gate::new(opts_rate),
         stop: AtomicBool::new(false),
         stop_reason: Mutex::new(None),
         learning_trusted: AtomicBool::new(true),
         calibration_answers: AtomicU64::new(0),
         last_error: Mutex::new(None),
+        retrying: AtomicBool::new(false),
+    });
+    if let Some(p) = &engine.opts.progress {
+        p.job_words.store(indices.len(), Ordering::Relaxed);
+        p.job_done.store(0, Ordering::Relaxed);
+    }
+    let deadline = engine.opts.deadline.map(|at| {
+        let e = engine.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            e.halt("the time limit (--max-time) was reached".into());
+        })
     });
 
     let ctrl_c = {
@@ -881,6 +971,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         run_batches(&engine, &indices).await?
     };
 
+    engine.retrying.store(true, Ordering::Relaxed);
     // Retry rounds for words that are not settled: no usable answer, or asked twice and
     // answered differently (a block page or a changing target in between).
     for round in 0..engine.opts.retries {
@@ -906,6 +997,9 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         }
     }
     ctrl_c.abort();
+    if let Some(d) = deadline {
+        d.abort();
+    }
 
     results.sort_by_key(|r| r.index);
     // Final pass: clusters learned late may explain hits recorded early.
@@ -972,7 +1066,7 @@ mod tests {
 
     #[tokio::test]
     async fn gate_backs_off_and_recovers() {
-        let g = Gate::new();
+        let g = Gate::new(None);
         assert_eq!(g.refused(Some(Duration::ZERO)), 1);
         assert_eq!(g.refused(Some(Duration::ZERO)), 2);
         assert!(g.state.lock().unwrap().gap >= Duration::from_millis(40));

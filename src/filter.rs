@@ -6,7 +6,7 @@
 //! (status = 403 and size = 243)     type = text/html
 //! ```
 //!
-//! Fields: `status`, `size`, `words`, `lines` (numbers); `type`, `title`, `redirect`,
+//! Fields: `status`, `size`, `words`, `lines`, `time` (milliseconds) (numbers); `type`, `title`, `redirect`,
 //! `body`, `word` (text). `=` and `!=` on numbers also take a range `200-299`.
 //! `~` and `!~` match a regular expression (add `(?i)` for any case). `and` binds tighter
 //! than `or`; `not` tighter than both.
@@ -19,6 +19,7 @@ pub enum Field {
     Size,
     Words,
     Lines,
+    Time,
     Type,
     Title,
     Redirect,
@@ -33,6 +34,7 @@ impl Field {
             "size" => Field::Size,
             "words" => Field::Words,
             "lines" => Field::Lines,
+            "time" => Field::Time,
             "type" => Field::Type,
             "title" => Field::Title,
             "redirect" => Field::Redirect,
@@ -43,7 +45,7 @@ impl Field {
     }
 
     fn numeric(self) -> bool {
-        matches!(self, Field::Status | Field::Size | Field::Words | Field::Lines)
+        matches!(self, Field::Status | Field::Size | Field::Words | Field::Lines | Field::Time)
     }
 }
 
@@ -81,6 +83,8 @@ pub struct View<'a> {
     pub size: usize,
     pub words: usize,
     pub lines: usize,
+    /// Milliseconds the reply took.
+    pub time_ms: u64,
     pub content_type: &'a str,
     pub title: &'a str,
     pub redirect: &'a str,
@@ -111,6 +115,7 @@ fn cmp(f: Field, op: Op, rhs: &Rhs, v: &View) -> bool {
             Field::Status => v.status as u64,
             Field::Size => v.size as u64,
             Field::Words => v.words as u64,
+            Field::Time => v.time_ms,
             _ => v.lines as u64,
         };
         return match (op, rhs) {
@@ -304,7 +309,7 @@ impl Parser {
         };
         let field = Field::parse(&name).ok_or_else(|| {
             format!(
-                "unknown field '{name}' at position {at}; use status, size, words, lines, type, title, redirect, body or word"
+                "unknown field '{name}' at position {at}; use status, size, words, lines, time, type, title, redirect, body or word"
             )
         })?;
         self.at += 1;
@@ -421,6 +426,7 @@ mod tests {
             size: 243,
             words: 20,
             lines: 5,
+            time_ms: 120,
             content_type: "text/html",
             title: "Forbidden",
             redirect: "",
@@ -506,6 +512,10 @@ mod tests {
         assert!(e.eval(&View { status: 350, ..view() }));
         assert!(e.eval(&View { status: 200, ..view() }));
         assert!(!e.eval(&View { status: 404, ..view() }));
+        // response time in milliseconds
+        assert!(parse("time > 100").unwrap().eval(&view()));
+        assert!(!parse("time >= 121").unwrap().eval(&view()));
+        assert!(parse("time = 100-200").unwrap().eval(&view()));
         assert!(list_expr("status", "200 or 1=1").is_err());
         assert!(list_expr("status", "").is_err());
     }

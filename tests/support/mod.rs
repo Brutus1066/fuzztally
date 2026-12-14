@@ -209,7 +209,24 @@ fn handle<S: Read + Write>(mut stream: S, st: &State) {
             return;
         }
     }
-    let head = String::from_utf8_lossy(&buf);
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n").map_or(buf.len(), |i| i + 4);
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let header = |name: &str| {
+        head.lines()
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
+            .unwrap_or_default()
+    };
+    // the body, when there is one
+    let want: usize = header("content-length").parse().unwrap_or(0).min(1 << 20);
+    let mut body = buf[end..].to_vec();
+    while body.len() < want {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let (cookie, agent) = (header("cookie"), header("user-agent"));
     let mut first = head.lines().next().unwrap_or("").split(' ');
     let method = first.next().unwrap_or("GET").to_string();
     let target = first.next().unwrap_or("/").to_string();
@@ -232,7 +249,7 @@ fn handle<S: Read + Write>(mut stream: S, st: &State) {
     }
     st.total.fetch_add(1, Ordering::SeqCst);
 
-    let req = Req { method: &method, path: &path, query: &query, host: &host };
+    let req = Req { method: &method, path: &path, query: &query, host: &host, cookie: &cookie, agent: &agent, body: &body };
     let Some(r) = route(&req, st) else {
         // dropped connection: close without a reply (a reset on most systems)
         return;
@@ -257,6 +274,9 @@ struct Req<'a> {
     path: &'a str,
     query: &'a str,
     host: &'a str,
+    cookie: &'a str,
+    agent: &'a str,
+    body: &'a str,
 }
 
 fn has_param(query: &str, name: &str) -> Option<String> {
@@ -325,6 +345,53 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
             "press" => reply(200, "text/html", "<title>Press</title>\nnews\n".into()),
             "assets/app.js" => reply(200, "application/javascript", "console.log(1)\n".into()),
             _ => reply(200, "text/html", format!("<title>Oops</title>\n<p>No page called {rest} here.</p>\n")),
+        });
+    }
+
+    // 0.4: /auth/panel exists only for a request with the right cookie and user agent;
+    // without them everything under /auth/ is a 401 page.
+    if let Some(rest) = path.strip_prefix("/auth/") {
+        let allowed = req.cookie.split(';').any(|c| c.trim() == "session=good") && req.agent == "scanner-test";
+        return Some(if allowed && rest == "panel" {
+            reply(200, "text/html", "<title>Panel</title>\nsigned in\n".into())
+        } else {
+            reply(401, "text/plain", "sign in first\n".into())
+        });
+    }
+
+    // 0.4: a JSON login that only knows the user "admin"; anything else is refused with
+    // the name reflected back. Only POST is taken.
+    if path == "/rq/login" {
+        if req.method != "POST" {
+            return Some(reply(405, "text/plain", "post only\n".into()));
+        }
+        let user = req.body.split("\"user\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("");
+        return Some(if user == "admin" {
+            reply(200, "application/json", r#"{"ok":true,"welcome":"admin","role":"owner"}"#.into())
+        } else {
+            reply(401, "application/json", format!(r#"{{"ok":false,"error":"unknown user {user}"}}"#))
+        });
+    }
+
+    // 0.4: names that only exist encoded: base64 of "admin", and "a b/c" percent-encoded.
+    // The path is matched as it arrives, not decoded.
+    if let Some(rest) = path.strip_prefix("/enc/") {
+        return Some(match rest {
+            "YWRtaW4=" => reply(200, "text/html", "<title>Encoded admin</title>\n".into()),
+            "a%20b%2Fc" => reply(200, "text/html", "<title>Encoded path</title>\n".into()),
+            _ => reply(404, "text/plain", "not found\n".into()),
+        });
+    }
+
+    // 0.4: two real pages, one of them slow.
+    if let Some(rest) = path.strip_prefix("/slow/") {
+        return Some(match rest {
+            "sleepy" => {
+                thread::sleep(Duration::from_millis(700));
+                reply(200, "text/html", "<title>Sleepy</title>\ntook a while\n".into())
+            }
+            "quick" => reply(200, "text/html", "<title>Quick</title>\nright away\n".into()),
+            _ => reply(404, "text/plain", "not found\n".into()),
         });
     }
 
