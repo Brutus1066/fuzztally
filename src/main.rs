@@ -332,6 +332,7 @@ fn main() -> ExitCode {
         delay,
         deadline: max_time.map(|m| started + m),
         follow_redirects: args.follow_redirects,
+        jar: args.keep_cookies.then(|| Arc::new(fuzztally::cookies::Jar::new())),
         progress: Some(progress.clone()),
         ..Options::default()
     };
@@ -464,6 +465,7 @@ fn main() -> ExitCode {
         sum.unstable += t.unstable;
         sum.unanswered += t.unanswered;
         sum.not_tried += t.not_tried;
+        sum.challenged += f.report.challenged;
         sum.requests += f.report.requests;
         if f.kind == JobKind::Copies {
             copy_names += t.words;
@@ -494,6 +496,9 @@ fn main() -> ExitCode {
     }
     if retried > 0 {
         line.push_str(&format!("; {retried} answered after a retry"));
+    }
+    if sum.challenged > 0 {
+        line.push_str(&format!("; {} Cloudflare challenge pages (not counted as answers)", thousands(sum.challenged)));
     }
     if sum.hidden_by_filters > 0 {
         line.push_str(&format!("; {} hidden by your filters", sum.hidden_by_filters));

@@ -50,6 +50,11 @@ pub struct Args {
     #[arg(short = 'b', long = "cookie", value_name = "COOKIES")]
     pub cookie: Option<String>,
 
+    /// Keep the cookies the site sets and send them back to it (to that host only). The
+    /// ones from --cookie are the starting values.
+    #[arg(long)]
+    pub keep_cookies: bool,
+
     /// The User-Agent header (default: fuzztally/VERSION)
     #[arg(short = 'A', long = "user-agent", value_name = "TEXT")]
     pub user_agent: Option<String>,

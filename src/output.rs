@@ -48,6 +48,8 @@ pub struct Summary {
     pub unstable: usize,
     pub unanswered: usize,
     pub not_tried: usize,
+    /// Replies that were Cloudflare challenge or block pages (never counted as answers).
+    pub challenged: u64,
     pub requests: u64,
     pub folders: usize,
     pub stopped: Option<String>,
@@ -98,6 +100,7 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
             "unstable": s.unstable,
             "unanswered": s.unanswered,
             "not_tried": s.not_tried,
+            "challenged": s.challenged,
             "requests": s.requests,
             "folders": s.folders,
             "stopped": s.stopped,

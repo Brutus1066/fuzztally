@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+Cloudflare in front of the target, and cookies a site hands out while you scan.
+
+- Cloudflare challenge and block pages are recognised (`cf-mitigated: challenge`, or a 403/503 from Cloudflare whose page carries the challenge or block markers). They are never taken as an answer, so they cannot turn every word into "not found": the words are retried, reported as unanswered, counted (`challenged` in the JSON summary, a note on the summary line) and kept for `--resume`. They slow the scan down like a refusal, and 8 in a row stop it with advice. Nothing is solved or bypassed; a plain 403 from the site behind Cloudflare is still an answer.
+- `--keep-cookies` keeps the cookies a site sets and sends them back to that host only; cookies from `-b` are the starting values, and a cookie the site sets replaces a starting one of the same name.
+
 ## 0.4.0
 
 More control over what is sent and how fast, for the same accounting of every word.

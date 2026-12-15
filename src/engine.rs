@@ -13,14 +13,16 @@
 //! - Politeness: 429 and 503 slow everything down and honour Retry-After; if the site
 //!   keeps refusing, the scan stops and says so.
 
+use crate::challenge;
 use crate::cluster::Clusters;
+use crate::cookies::Jar;
 use crate::fingerprint::{Fingerprint, Response, distance};
 use crate::prepare::Plan;
 use crate::request::Request;
 use futures_util::StreamExt;
 use futures_util::stream;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -62,6 +64,11 @@ pub struct Options {
     pub deadline: Option<Instant>,
     /// Follow redirects (up to 10) and report the page they end on.
     pub follow_redirects: bool,
+    /// Stop after this many Cloudflare challenge or block pages in a row.
+    pub max_challenged: u32,
+    /// Keep the cookies a site sets and send them back to it (`--keep-cookies`). Shared
+    /// by every job of a run, so a cookie from one folder reaches the next.
+    pub jar: Option<Arc<Jar>>,
     /// Counters for a status line. Shared by every job of a run.
     pub progress: Option<Arc<Progress>>,
 }
@@ -100,6 +107,8 @@ impl Default for Options {
             delay: None,
             deadline: None,
             follow_redirects: false,
+            max_challenged: 8,
+            jar: None,
             progress: None,
         }
     }
@@ -152,6 +161,8 @@ pub struct Report {
     pub clusters: Clusters,
     pub requests: u64,
     pub warnings: Vec<String>,
+    /// Replies that were Cloudflare challenge or block pages, not answers from the site.
+    pub challenged: u64,
     /// Set when the scan stopped early, with the reason.
     pub stopped: Option<String>,
 }
@@ -309,6 +320,13 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
     if detail.is_empty() { what.to_string() } else { format!("{what}: {detail}") }
 }
 
+const CHALLENGE_ADVICE: &str = "fuzztally does not solve challenges. If you are allowed to test this site: open it in a browser, then pass that browser's cf_clearance cookie and its User-Agent with --cookie 'cf_clearance=...' -A '...' (the clearance only works with the same User-Agent and IP address), or ask the site's owner to allow this client, or lower --rate.";
+
+/// Cookies are kept per host and port.
+fn host_key(u: &reqwest::Url) -> String {
+    format!("{}:{}", u.host_str().unwrap_or(""), u.port_or_known_default().unwrap_or(0))
+}
+
 /// Spaces requests out. Refusals double the gap and pause for Retry-After; every good
 /// answer halves the gap again.
 struct Gate {
@@ -391,6 +409,9 @@ struct Engine {
     /// True during the end-of-scan retry rounds, which the status line does not count
     /// as new words.
     retrying: AtomicBool,
+    /// Cloudflare challenge or block pages seen, and how many in a row right now.
+    challenged: AtomicU64,
+    challenge_streak: AtomicU32,
 }
 
 impl Engine {
@@ -453,8 +474,21 @@ impl Engine {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| format!("'{}' is not a valid HTTP method", req.method))?;
         let mut b = self.client.request(method, &req.url);
+        // With --keep-cookies the Cookie header is the request's own cookies plus
+        // whatever this host has set since.
+        let cookie = self.opts.jar.as_ref().and_then(|jar| {
+            let host = host_key(&reqwest::Url::parse(&req.url).ok()?);
+            let own = req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str());
+            jar.header(&host, own)
+        });
         for (k, v) in &req.headers {
+            if cookie.is_some() && k.eq_ignore_ascii_case("cookie") {
+                continue;
+            }
             b = b.header(k, v);
+        }
+        if let Some(c) = cookie {
+            b = b.header("Cookie", c);
         }
         if let Some(body) = &req.body {
             b = b.body(body.clone());
@@ -490,10 +524,30 @@ impl Engine {
         // is stands in the redirect field, so it is shown and compared like a Location.
         let landed = (resp.url() != &asked).then(|| resp.url().to_string());
         let header = |name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let retry_after = header(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
+        let location = landed.or_else(|| header(reqwest::header::LOCATION));
+        let server = header(reqwest::header::SERVER);
+        let mitigated = header(reqwest::header::HeaderName::from_static("cf-mitigated"));
+        if let Some(jar) = &self.opts.jar {
+            let set: Vec<&str> =
+                resp.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).collect();
+            jar.store(&host_key(resp.url()), set);
+        }
+        // A reply from Cloudflare's protection layer is read first: if it is a challenge
+        // or block page it is not an answer from the site, whatever its status.
+        let mut early = None;
+        if mitigated.is_some() || (challenge::from_cloudflare(server.as_deref()) && matches!(status, 403 | 503)) {
+            let bytes = self.read_body(&mut resp).await?;
+            let text = String::from_utf8_lossy(&bytes);
+            if let Some(kind) = challenge::detect(status, server.as_deref(), mitigated.as_deref(), &text) {
+                return Err(self.challenged(kind, status));
+            }
+            early = Some(bytes);
+        }
         if status == 429 || status == 503 {
-            let retry_after = header(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
             let streak = self.gate.refused(retry_after);
             if streak >= self.opts.max_refused {
                 self.halt(format!(
@@ -502,17 +556,12 @@ impl Engine {
             }
             return Err(format!("refused with HTTP {status}"));
         }
-        let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
-        let location = landed.or_else(|| header(reqwest::header::LOCATION));
-        let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
-            let room = self.opts.max_body - body.len();
-            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            if body.len() >= self.opts.max_body {
-                break;
-            }
-        }
+        let body = match early {
+            Some(b) => b,
+            None => self.read_body(&mut resp).await?,
+        };
         self.gate.ok();
+        self.challenge_streak.store(0, Ordering::Relaxed);
         Ok(Response {
             status,
             content_type,
@@ -521,6 +570,34 @@ impl Engine {
             body: String::from_utf8_lossy(&body).into_owned(),
             elapsed_ms: sent.elapsed().as_millis() as u64,
         })
+    }
+
+    /// The body, up to the size limit.
+    async fn read_body(&self, resp: &mut reqwest::Response) -> Result<Vec<u8>, String> {
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
+            let room = self.opts.max_body - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() >= self.opts.max_body {
+                break;
+            }
+        }
+        Ok(body)
+    }
+
+    /// A Cloudflare challenge or block page came back. It is counted, never taken as an
+    /// answer, and it slows the scan down like a refusal does; a run of them stops it.
+    /// Returns the reason for the word that got it.
+    fn challenged(&self, kind: challenge::Kind, status: u16) -> String {
+        self.challenged.fetch_add(1, Ordering::Relaxed);
+        let streak = self.challenge_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        self.gate.refused(None);
+        let what = format!("{} (HTTP {status})", kind.describe());
+        self.warn(format!("the site answered with {what}; words that get one have no answer. {CHALLENGE_ADVICE}"));
+        if streak >= self.opts.max_challenged {
+            self.halt(format!("{streak} requests in a row came back as {what}. {CHALLENGE_ADVICE}"));
+        }
+        format!("answered with {what}")
     }
 
     /// For probes and confirmations: the same request tried again with a short backoff.
@@ -927,6 +1004,8 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         calibration_answers: AtomicU64::new(0),
         last_error: Mutex::new(None),
         retrying: AtomicBool::new(false),
+        challenged: AtomicU64::new(0),
+        challenge_streak: AtomicU32::new(0),
     });
     if let Some(p) = &engine.opts.progress {
         p.job_words.store(indices.len(), Ordering::Relaxed);
@@ -965,7 +1044,8 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
 
     let mut results = if engine.calibration_answers.load(Ordering::Relaxed) == 0 && !indices.is_empty() {
         let why = engine.last_error.lock().unwrap().clone().unwrap_or_else(|| "no reply".into());
-        engine.halt(format!("the target did not answer any calibration request ({why})"));
+        let advice = if engine.challenged.load(Ordering::Relaxed) > 0 { format!(". {CHALLENGE_ADVICE}") } else { String::new() };
+        engine.halt(format!("the target did not answer any calibration request ({why}){advice}"));
         indices.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.clone()))).collect()
     } else {
         run_batches(&engine, &indices).await?
@@ -1013,7 +1093,14 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
     }
     let warnings = engine.warnings.lock().unwrap().clone();
     let stopped = engine.stop_reason.lock().unwrap().clone();
-    Ok(Report { results, clusters, requests: engine.requests.load(Ordering::Relaxed), warnings, stopped })
+    Ok(Report {
+        results,
+        clusters,
+        requests: engine.requests.load(Ordering::Relaxed),
+        warnings,
+        challenged: engine.challenged.load(Ordering::Relaxed),
+        stopped,
+    })
 }
 
 /// A bare result for tests of code that only looks at the request.

@@ -76,6 +76,7 @@ Other things you can do:
 | `-w -` | read the wordlist from standard input (`-w -:NAME` for a named list) |
 | `--encode LIST` | change each word before sending: `urlencode`, `doubleurlencode`, `base64`, `base64url`, `hex`, `lower`, `upper`, in the order given (`--encode NAME:hex` for another list) |
 | `-b`, `-A` | cookies and the User-Agent, without writing out the headers |
+| `--keep-cookies` | keep the cookies the site sets and send them back to that host (the `-b` ones are the starting values) |
 | `-r` | follow redirects and report the page they end on (off by default, so a redirect to a folder is seen as one) |
 | `--rate N` | at most N requests a second over the whole scan, re-checks and probes included |
 | `--delay 0.1-0.5` | each request waits this long (or a random time in the range) before it is sent |
@@ -107,6 +108,8 @@ Words added by `--target-words` are scanned and counted like your own, and kept 
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
 
 429 and 503 replies slow the scan down and honour `Retry-After`. If a site refuses 50 requests in a row, fuzztally stops and says so.
+
+**Cloudflare.** A challenge page ("Just a moment...", `cf-mitigated: challenge`) or a Cloudflare block page comes from the protection layer, not from the site, so fuzztally never takes one as an answer: those words are retried, listed as unanswered, counted in the summary (`challenged` in the JSON) and kept for `--resume`, and 8 in a row stop the scan with a message that says what to do. It does not solve challenges, rotate IPs or fake a browser fingerprint. If you are allowed to test the site, open it in a browser and pass that browser's `cf_clearance` cookie and User-Agent (`-b 'cf_clearance=...' -A '...'`; the clearance only works with the same User-Agent and IP address), ask the owner to allow your address, or lower `--rate`. A plain 403 or 503 from the site behind Cloudflare is still an ordinary answer.
 
 ## How it compares
 

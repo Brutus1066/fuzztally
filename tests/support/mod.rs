@@ -184,6 +184,21 @@ fn reply(status: u16, content_type: &'static str, body: String) -> Reply {
     Reply { status, content_type, extra: vec![], body }
 }
 
+fn cf_challenge(marked: bool) -> Reply {
+    let mut r = reply(
+        403,
+        "text/html",
+        "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>\
+         <script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1\"></script></body></html>\n"
+            .into(),
+    );
+    r.extra.push(("Server", "cloudflare".into()));
+    if marked {
+        r.extra.push(("cf-mitigated", "challenge".into()));
+    }
+    r
+}
+
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
@@ -507,6 +522,49 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
         } else {
             reply(404, "text/plain", "no such file\n".into())
         });
+    }
+
+    // Cloudflare in front of the site. /cf/ always answers with a challenge (marked with
+    // Cloudflare's own header); /cfclear/ does so until the request carries cf_clearance=ok,
+    // and its challenge is recognised from the page alone; /plain403/ is a Cloudflare 403
+    // that is just the site saying no, which is an answer.
+    if let Some(rest) = path.strip_prefix("/cf/") {
+        let _ = rest;
+        return Some(cf_challenge(true));
+    }
+    if let Some(rest) = path.strip_prefix("/cfclear/") {
+        if !req.cookie.contains("cf_clearance=ok") {
+            return Some(cf_challenge(false));
+        }
+        return Some(if rest == "hit" {
+            reply(200, "text/plain", "real page\n".into())
+        } else {
+            reply(404, "text/plain", "no such file\n".into())
+        });
+    }
+    if let Some(rest) = path.strip_prefix("/plain403/") {
+        let mut r = if rest == "hit" {
+            reply(200, "text/plain", "real page\n".into())
+        } else {
+            reply(403, "text/html", "<h1>Forbidden</h1>\n".into())
+        };
+        r.extra.push(("Server", "cloudflare".into()));
+        return Some(r);
+    }
+
+    // A session: the first reply to a visitor without the cookie sets it; only visitors
+    // that send it back can see /sess/hit.
+    if let Some(rest) = path.strip_prefix("/sess/") {
+        let has = req.cookie.split(';').any(|c| c.trim() == "sid=abc");
+        let mut r = if has && rest == "hit" {
+            reply(200, "text/plain", "real page\n".into())
+        } else {
+            reply(404, "text/plain", "no such file\n".into())
+        };
+        if !has {
+            r.extra.push(("Set-Cookie", "sid=abc; Path=/; HttpOnly".into()));
+        }
+        return Some(r);
     }
 
     // Rate limit: after some requests, a 429 page appears for a while, then it recovers.
