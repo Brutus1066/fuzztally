@@ -129,7 +129,7 @@ fuzztally -u https://site.test/TALLY -w words.txt --crawl
 
 `--brief` prints one line of JSON: findings ranked by priority, pages that answer the same listed once, endpoints from API descriptions, whether every word got an answer, and what was left if not.
 
-`fuzztally mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with one tool, `scan`. It can only scan the sites you name when you start it:
+`fuzztally mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with one tool, `scan`. It can only scan the sites you name when you start it.
 
 In a client that reads a JSON configuration:
 
