@@ -10,6 +10,9 @@
 //! `body`, `word` (text). `=` and `!=` on numbers also take a range `200-299`.
 //! `~` and `!~` match a regular expression (add `(?i)` for any case). `and` binds tighter
 //! than `or`; `not` tighter than both.
+//!
+//! `header.NAME` is a reply header, as in `header.server ~ nginx`. A header that is not
+//! there is empty text, so `header.x-frame-options = ""` finds pages without it.
 
 use regex::Regex;
 
@@ -75,6 +78,8 @@ pub enum Expr {
     And(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     Cmp(Field, Op, Rhs),
+    /// A reply header, by its lower-case name.
+    Header(String, Op, Rhs),
 }
 
 /// What an expression is checked against.
@@ -90,6 +95,8 @@ pub struct View<'a> {
     pub redirect: &'a str,
     pub body: &'a str,
     pub word: &'a str,
+    /// Reply headers, names in lower case.
+    pub headers: &'a [(String, String)],
 }
 
 impl Expr {
@@ -99,6 +106,10 @@ impl Expr {
             Expr::And(a, b) => a.eval(v) && b.eval(v),
             Expr::Not(a) => !a.eval(v),
             Expr::Cmp(f, op, rhs) => cmp(*f, *op, rhs, v),
+            Expr::Header(name, op, rhs) => {
+                let values: Vec<&str> = v.headers.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect();
+                text_cmp(&values.join(", "), *op, rhs, false)
+            }
         }
     }
 
@@ -137,12 +148,16 @@ fn cmp(f: Field, op: Op, rhs: &Rhs, v: &View) -> bool {
         Field::Body => v.body,
         _ => v.word,
     };
+    text_cmp(text, op, rhs, f == Field::Type)
+}
+
+fn text_cmp(text: &str, op: Op, rhs: &Rhs, any_case: bool) -> bool {
     match (op, rhs) {
         (Op::Eq, Rhs::Text(t)) => {
-            if f == Field::Type { text.eq_ignore_ascii_case(t) } else { text == t }
+            if any_case { text.eq_ignore_ascii_case(t) } else { text == t }
         }
         (Op::Ne, Rhs::Text(t)) => {
-            if f == Field::Type { !text.eq_ignore_ascii_case(t) } else { text != t }
+            if any_case { !text.eq_ignore_ascii_case(t) } else { text != t }
         }
         (Op::Match, Rhs::Re(re)) => re.is_match(text),
         (Op::NoMatch, Rhs::Re(re)) => !re.is_match(text),
@@ -307,9 +322,15 @@ impl Parser {
             Some(Tok::Word(w)) => w.clone(),
             _ => return Err(format!("expected a field name at position {at}")),
         };
-        let field = Field::parse(&name).ok_or_else(|| {
+        // `header.NAME` compares as text
+        let header = name.get(..7).filter(|p| p.eq_ignore_ascii_case("header.")).map(|_| name[7..].to_ascii_lowercase());
+        let field = match &header {
+            Some(h) if !h.is_empty() => Some(Field::Word),
+            _ => Field::parse(&name),
+        };
+        let field = field.ok_or_else(|| {
             format!(
-                "unknown field '{name}' at position {at}; use status, size, words, lines, time, type, title, redirect, body or word"
+                "unknown field '{name}' at position {at}; use status, size, words, lines, time, type, title, redirect, body, word or header.NAME"
             )
         })?;
         self.at += 1;
@@ -327,7 +348,10 @@ impl Parser {
         };
         self.at += 1;
         let rhs = value(field, op, &raw, quoted).map_err(|e| format!("{e} (position {val_at})"))?;
-        Ok(Expr::Cmp(field, op, rhs))
+        Ok(match header {
+            Some(h) => Expr::Header(h, op, rhs),
+            None => Expr::Cmp(field, op, rhs),
+        })
     }
 }
 
@@ -432,6 +456,7 @@ mod tests {
             redirect: "",
             body: "denied for you",
             word: "admin",
+            headers: &[],
         }
     }
 

@@ -17,6 +17,7 @@ use crate::challenge;
 use crate::cluster::Clusters;
 use crate::cookies::Jar;
 use crate::fingerprint::{Fingerprint, Response, distance};
+use crate::insight::{self, Facts, Meta};
 use crate::prepare::Plan;
 use crate::request::Request;
 use futures_util::StreamExt;
@@ -69,6 +70,8 @@ pub struct Options {
     /// Keep the cookies a site sets and send them back to it (`--keep-cookies`). Shared
     /// by every job of a run, so a cookie from one folder reaches the next.
     pub jar: Option<Arc<Jar>>,
+    /// Ask each hit which methods it allows, with an OPTIONS request.
+    pub ask_options: bool,
     /// Counters for a status line. Shared by every job of a run.
     pub progress: Option<Arc<Progress>>,
 }
@@ -109,6 +112,7 @@ impl Default for Options {
             follow_redirects: false,
             max_challenged: 8,
             jar: None,
+            ask_options: false,
             progress: None,
         }
     }
@@ -130,6 +134,10 @@ pub struct Hit {
     pub confirmed: bool,
     /// Milliseconds the first reply took, from sending to the end of the body.
     pub time_ms: u64,
+    /// Reply headers, names in lower case.
+    pub headers: Vec<(String, String)>,
+    /// What the page says about itself.
+    pub facts: Box<Facts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,11 +533,31 @@ impl Engine {
         let landed = (resp.url() != &asked).then(|| resp.url().to_string());
         let header = |name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let retry_after = header(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.trim().parse::<u64>().ok())
+            // the IETF draft header, also in seconds; large numbers would be a clock time
+            .or_else(|| header(reqwest::header::HeaderName::from_static("ratelimit-reset")))
+            .and_then(|v| v.trim().parse::<u64>().ok().filter(|s| *s <= 3600))
             .map(Duration::from_secs);
         let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
         let location = landed.or_else(|| header(reqwest::header::LOCATION));
         let server = header(reqwest::header::SERVER);
+        let meta = Meta {
+            server: server.clone(),
+            powered_by: header(reqwest::header::HeaderName::from_static("x-powered-by")),
+            generator: header(reqwest::header::HeaderName::from_static("x-generator")),
+            www_authenticate: header(reqwest::header::WWW_AUTHENTICATE),
+            allow: header(reqwest::header::ALLOW),
+            cookies: resp
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok()?.split_once('=').map(|(n, _)| n.trim().to_string()))
+                .collect(),
+            all: resp
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+                .collect(),
+        };
         let mitigated = header(reqwest::header::HeaderName::from_static("cf-mitigated"));
         if let Some(jar) = &self.opts.jar {
             let set: Vec<&str> =
@@ -569,6 +597,7 @@ impl Engine {
             raw_len: body.len(),
             body: String::from_utf8_lossy(&body).into_owned(),
             elapsed_ms: sent.elapsed().as_millis() as u64,
+            meta,
         })
     }
 
@@ -815,6 +844,13 @@ impl Engine {
             return done(Outcome::NotFound { cluster }, Some(fp));
         }
 
+        let mut facts = insight::read(&request.url, first.status, &first.content_type, &first.meta, &first.body);
+        if self.opts.ask_options && !self.stopped() {
+            let ask = Request { method: "OPTIONS".into(), body: None, ..request.clone() };
+            if let Ok(r) = self.fetch_retry(&ask).await {
+                facts.allow = r.meta.allow.as_deref().map(insight::allow_list).unwrap_or_default();
+            }
+        }
         let hit = |confirmed| Hit {
             status: first.status,
             raw_len: first.raw_len,
@@ -826,6 +862,8 @@ impl Engine {
             body: first.body.chars().take(64 * 1024).collect(),
             confirmed,
             time_ms: first.elapsed_ms,
+            facts: Box::new(facts.clone()),
+            headers: first.meta.all.clone(),
         };
         match again {
             Err(_) => done(Outcome::Found(hit(false)), Some(fp.clone())),
@@ -950,7 +988,10 @@ pub fn build_client(opts: &Options, proxy: Option<&str>) -> Result<reqwest::Clie
 pub async fn replay(requests: &[Request], opts: &Options, proxy: &str) -> Result<Vec<(String, String)>, String> {
     let client = build_client(opts, Some(proxy))?;
     let mut failed = Vec::new();
+    // --rate covers the replay too
+    let gate = Gate::new(opts.rate);
     for req in requests {
+        gate.wait().await;
         let method = match reqwest::Method::from_bytes(req.method.as_bytes()) {
             Ok(m) => m,
             Err(_) => {

@@ -1,5 +1,6 @@
 //! Result files: JSON, CSV or Markdown.
 
+use crate::insight::{Endpoint, Form, priority_name};
 use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -21,7 +22,7 @@ impl Format {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
     pub method: String,
     pub url: String,
@@ -35,6 +36,16 @@ pub struct Record {
     pub confirmed: bool,
     /// Milliseconds the first reply took.
     pub time_ms: u64,
+    /// 3 high, 2 medium, 1 low.
+    pub priority: u8,
+    pub tags: Vec<&'static str>,
+    pub tech: Vec<String>,
+    pub forms: Vec<Form>,
+    pub params: Vec<String>,
+    pub allow: Vec<String>,
+    pub api: Vec<Endpoint>,
+    /// `wordlist`, `crawl` or `old-copy`.
+    pub found_by: &'static str,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,7 +89,19 @@ fn record_json(r: &Record) -> serde_json::Value {
         "redirect": r.redirect,
         "confirmed": r.confirmed,
         "time_ms": r.time_ms,
+        "priority": priority_name(r.priority),
+        "tags": r.tags,
+        "tech": r.tech,
+        "forms": r.forms.iter().map(form_json).collect::<Vec<_>>(),
+        "params": r.params,
+        "allow": r.allow,
+        "api": r.api.iter().map(|e| json!({ "method": e.method, "path": e.path, "params": e.params })).collect::<Vec<_>>(),
+        "found_by": r.found_by,
     })
+}
+
+pub fn form_json(f: &Form) -> serde_json::Value {
+    json!({ "method": f.method, "action": f.action, "inputs": f.inputs })
 }
 
 /// One hit as a single line of JSON, for `--jsonl`.
@@ -130,7 +153,7 @@ fn csv_cell(cell: &str) -> String {
 }
 
 fn csv(records: &[Record]) -> String {
-    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms\r\n");
+    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms,priority,tags\r\n");
     for r in records {
         let cells = [
             r.status.to_string(),
@@ -144,6 +167,8 @@ fn csv(records: &[Record]) -> String {
             defuse(r.redirect.as_deref().unwrap_or("")),
             r.confirmed.to_string(),
             r.time_ms.to_string(),
+            priority_name(r.priority).to_string(),
+            r.tags.join(" "),
         ];
         out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
         out.push_str("\r\n");
@@ -164,15 +189,16 @@ fn markdown(s: &Summary, records: &[Record]) -> String {
     if let Some(why) = &s.stopped {
         out.push_str(&format!("Stopped: {}\n\n", md_cell(why)));
     }
-    out.push_str("| Status | URL | Size | Title | Redirect |\n|---|---|---|---|---|\n");
+    out.push_str("| Status | URL | Size | Title | Redirect | Tags |\n|---|---|---|---|---|---|\n");
     for r in records {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} |\n",
             r.status,
             md_cell(&r.url),
             r.size,
             md_cell(r.title.as_deref().unwrap_or("")),
-            md_cell(r.redirect.as_deref().unwrap_or(""))
+            md_cell(r.redirect.as_deref().unwrap_or("")),
+            r.tags.join(" ")
         ));
     }
     out
@@ -195,6 +221,7 @@ mod tests {
             redirect: None,
             confirmed: true,
             time_ms: 42,
+            ..Record::default()
         }
     }
 

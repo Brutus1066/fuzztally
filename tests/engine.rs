@@ -200,7 +200,7 @@ fn run_rec(s: &Server, words: &[&str], extra: &[&str], depth: usize) -> (run::Ru
     let opts = Options { concurrency: 8, ..Options::default() };
     let filter = args.build_filter().unwrap();
     let start = run::Start::fresh(&plan);
-    let r = run::run(&plan, &opts, &filter, Some(&rec), false, start, &mut |_| {}).unwrap();
+    let r = run::run(&plan, &opts, &filter, Some(&rec), false, None, start, &mut |_| {}).unwrap();
     (r, d)
 }
 
@@ -276,7 +276,7 @@ fn filter_expressions_hide_but_account_for_hits() {
     let f: Filter = args.build_filter().unwrap();
     let plan = prepare(&args).unwrap();
     let start = run::Start::fresh(&plan);
-    let r = run::run(&plan, &Options::default(), &f, None, false, start, &mut |_| {}).unwrap();
+    let r = run::run(&plan, &Options::default(), &f, None, false, None, start, &mut |_| {}).unwrap();
     assert_eq!(r.folders[0].shown.len(), 0);
     assert_eq!(r.folders[0].hidden, 1);
     assert_eq!(r.folders[0].report.tally().found, 1, "still counted as found");

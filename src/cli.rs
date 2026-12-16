@@ -10,6 +10,7 @@ use clap::Parser;
 /// Only use it on sites you own or are allowed to test.
 #[derive(Parser, Debug)]
 #[command(name = "fuzztally", version, about, long_about = None)]
+#[command(after_help = "To let an AI agent scan the sites you allow, see: fuzztally mcp --help")]
 pub struct Args {
     /// Target URL, with the marker in it, e.g. https://site.test/TALLY. Repeat for several
     /// sites; they must have the same path after the host
@@ -172,6 +173,23 @@ pub struct Args {
     #[arg(long)]
     pub target_words: bool,
 
+    /// Follow what the found pages name: links, scripts, source maps and OpenAPI or
+    /// Swagger descriptions. The URL must end with the marker.
+    #[arg(long)]
+    pub crawl: bool,
+
+    /// How many steps from the start --crawl follows links
+    #[arg(long, default_value_t = 3, value_name = "N")]
+    pub crawl_depth: usize,
+
+    /// The most paths --crawl takes from pages in one run
+    #[arg(long, default_value_t = 2000, value_name = "N")]
+    pub crawl_max: usize,
+
+    /// Ask each hit which methods it allows, with one OPTIONS request
+    #[arg(long)]
+    pub options: bool,
+
     /// Send every request through this proxy: http://, https://, socks5:// or socks5h://
     #[arg(short = 'x', long, value_name = "URL")]
     pub proxy: Option<String>,
@@ -197,6 +215,11 @@ pub struct Args {
     /// error)
     #[arg(long)]
     pub silent: bool,
+
+    /// Print one short, ranked JSON report on standard output, made for programs and AI
+    /// agents (the summary goes to standard error)
+    #[arg(long, conflicts_with_all = ["jsonl", "silent"])]
+    pub brief: bool,
 
     /// Write the hits to a file
     #[arg(short = 'o', long, value_name = "FILE")]

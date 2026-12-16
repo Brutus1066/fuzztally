@@ -143,6 +143,18 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         }
     }
 
+    if args.crawl {
+        if !(template.method.eq_ignore_ascii_case("GET") || template.method.eq_ignore_ascii_case("HEAD")) || template.body.is_some() {
+            return Err("--crawl only reads: it needs a GET or HEAD request without a body, so nothing is posted to the pages it finds".into());
+        }
+        if specs.len() != 1 || url.contains('?') || url.contains('#') || !url.ends_with(&format!("/{}", specs[0].name)) {
+            return Err(format!(
+                "--crawl needs one wordlist and the marker as the last part of the URL, like https://site.test/{}",
+                specs[0].name
+            )
+            .into());
+        }
+    }
     if args.recursion {
         if specs.len() != 1 {
             return Err("--recursion works with one wordlist; the next folder's URL is built from it".into());

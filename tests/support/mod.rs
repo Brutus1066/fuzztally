@@ -83,6 +83,9 @@ struct State {
     block_count: AtomicU64,
     total: AtomicU64,
     stop: AtomicBool,
+    /// Requests for /cr/logout, and requests under /cr/ with a method that changes things.
+    logouts: AtomicU64,
+    unsafe_methods: AtomicU64,
     /// While set, every request under /outage/docs/ is dropped.
     outage: AtomicBool,
 }
@@ -124,6 +127,8 @@ impl Server {
             total: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             outage: AtomicBool::new(false),
+            logouts: AtomicU64::new(0),
+            unsafe_methods: AtomicU64::new(0),
         });
         let st = state.clone();
         let is_tls = tls.is_some();
@@ -158,6 +163,16 @@ impl Server {
     /// Drops every request under /outage/docs/ while `on` is true.
     pub fn set_outage(&self, on: bool) {
         self.state.outage.store(on, Ordering::SeqCst);
+    }
+
+    /// Times /cr/logout was asked for.
+    pub fn logouts(&self) -> u64 {
+        self.state.logouts.load(Ordering::SeqCst)
+    }
+
+    /// Requests under /cr/ that were not GET, HEAD or OPTIONS.
+    pub fn unsafe_methods(&self) -> u64 {
+        self.state.unsafe_methods.load(Ordering::SeqCst)
     }
 
     /// Requests that reached the server, dropped ones included.
@@ -307,6 +322,45 @@ fn redirect(to: &str) -> Reply {
     r
 }
 
+fn cr_page(rest: &str, st: &State) -> Reply {
+    let html = |body: &str| reply(200, "text/html", body.to_string());
+    let json = |body: &str| reply(200, "application/json", body.to_string());
+    let js = |body: &str| reply(200, "application/javascript", body.to_string());
+    match rest {
+        "" => html(concat!(
+            "<title>Portal</title>\n<a href=\"/cr/account?tab=1\">Account</a>\n<a href=\"/cr/logout\">Sign out</a>\n",
+            "<a href=\"/cr/gone-page\">Old</a>\n<a href=\"openapi.json\">API</a>\n<script src=\"static/app.js\"></script>\n",
+            "<a href=\"/cr/evil\">x</a>\n<img src=\"/cr/logo.png\">\n",
+        )),
+        "account" => {
+            let mut r = html(concat!(
+                "<title>Sign in</title>\n<form action=\"/cr/session\" method=\"post\">\n",
+                "<input name=\"email\"><input type=\"password\" name=\"password\"></form>\n",
+            ));
+            r.extra.push(("Set-Cookie", "PHPSESSID=abc123; path=/".into()));
+            r.extra.push(("X-Powered-By", "PHP/8.3".into()));
+            r
+        }
+        "logout" => {
+            st.logouts.fetch_add(1, Ordering::SeqCst);
+            html("<title>Bye</title>\n")
+        }
+        // a title with a terminal escape code in it
+        "evil" => html("<title>Hi \u{1b}[31mred</title>\n<p>evil page</p>\n"),
+        "static/app.js" => js("fetch(\"/cr/internal/users\")\n//# sourceMappingURL=app.js.map\n"),
+        "static/app.js.map" => json(r#"{"version":3,"sources":["a.ts"],"mappings":"","sourcesContent":["const u = '/cr/internal/debug'"]}"#),
+        "internal/users" => json(r#"{"users":["a","b","c"],"next":null}"#),
+        "internal/debug" => html("<title>Error</title>\n<pre>Traceback (most recent call last):\n  boom</pre>\n"),
+        "openapi.json" => json(
+            r#"{"openapi":"3.0.0","servers":[{"url":"/cr/v2"}],"paths":{"/status":{"get":{}},"/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path"}]},"delete":{}},"/purge":{"post":{}}}}"#,
+        ),
+        "v2/status" => json(r#"{"status":"up","version":2}"#),
+        "v2/orders/1" => json(r#"{"order":1,"total":"9.99","lines":[1,2,3]}"#),
+        ".env" => reply(200, "text/plain", "APP_ENV=prod\nDB_PASSWORD=s3cretvalue\n".into()),
+        _ => html(&format!("<title>Oops</title>\n<p>No page called {rest} here.</p>\n")),
+    }
+}
+
 /// `None` means: drop the connection.
 fn route(req: &Req, st: &State) -> Option<Reply> {
     let path = req.path;
@@ -361,6 +415,35 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
             "assets/app.js" => reply(200, "application/javascript", "console.log(1)\n".into()),
             _ => reply(200, "text/html", format!("<title>Oops</title>\n<p>No page called {rest} here.</p>\n")),
         });
+    }
+
+    // 0.6: the first request for /rl/slow is refused, naming the wait only in the
+    // RateLimit-Reset header.
+    if let Some(rest) = path.strip_prefix("/rl/") {
+        if rest != "slow" {
+            return Some(reply(404, "text/plain", "not found\n".into()));
+        }
+        let first = st.flaky_seen.lock().unwrap().insert(path.to_string(), 1).is_none();
+        return Some(if first {
+            let mut r = reply(429, "text/plain", "wait\n".into());
+            r.extra.push(("RateLimit-Reset", "3".into()));
+            r
+        } else {
+            reply(200, "text/plain", "there now\n".into())
+        });
+    }
+
+    // 0.6: a site whose pages name each other, for --crawl. Unknown names answer 200.
+    if let Some(rest) = path.strip_prefix("/cr/") {
+        if !["GET", "HEAD", "OPTIONS"].contains(&req.method) {
+            st.unsafe_methods.fetch_add(1, Ordering::SeqCst);
+        }
+        if req.method == "OPTIONS" {
+            let mut r = reply(204, "text/plain", String::new());
+            r.extra.push(("Allow", "GET, HEAD, OPTIONS".into()));
+            return Some(r);
+        }
+        return Some(cr_page(rest, st));
     }
 
     // 0.4: /auth/panel exists only for a request with the right cookie and user agent;

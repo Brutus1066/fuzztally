@@ -148,6 +148,9 @@ def run_once(args, tool, scenario, runs_dir):
             found, warned = parse(out, folder, text, code)
         except (OSError, ValueError, KeyError) as e:
             return {"error": f"could not read the tool's output: {e}"}
+        # only the folder under test counts: feroxbuster also follows robots.txt to real
+        # pages elsewhere on the server, which are not wrong answers
+        found = {p for p in found if p.startswith(folder)}
         missed = sorted(truth - found)
         extra = sorted(found - truth)
         return {

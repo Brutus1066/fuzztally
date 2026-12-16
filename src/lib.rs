@@ -1,3 +1,4 @@
+pub mod brief;
 pub mod challenge;
 pub mod cli;
 pub mod cluster;
@@ -7,7 +8,9 @@ pub mod engine;
 pub mod filter;
 pub mod fingerprint;
 pub mod harvest;
+pub mod insight;
 pub mod marker;
+pub mod mcp;
 pub mod normalize;
 pub mod output;
 pub mod prepare;

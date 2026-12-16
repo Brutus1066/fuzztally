@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+Says more about what it finds, follows what the site names, and works with AI agents.
+
+- Every hit has facts read from the reply, with no extra requests: tags (login and upload forms, directory listings, stack traces, `.env` and `.git` files, database dumps, secrets by kind and never by value, and more), a priority, technology, forms and their field names, parameter names, and the endpoints of an OpenAPI or Swagger description. Tags show in the table; JSON has everything; CSV and Markdown have new columns.
+- `--crawl` follows links, paths in JavaScript, source maps and API descriptions, from the start page, `robots.txt`, the sitemaps and every page found. Each name is calibrated and re-checked like any word. It only reads, stays on the site, skips sign-out and delete paths, and works with `--recursion`, `--backups` and `--resume`.
+- `--brief` prints one short ranked JSON report.
+- `fuzztally mcp` is a Model Context Protocol server (protocol 2026-07-28, and the older `initialize` handshake) with a `scan` tool that only reaches sites named with `--allow`.
+- `--options` asks each hit which methods it allows.
+- `header.NAME` in `--match` and `--filter`.
+- A `429` with `RateLimit-Reset` and no `Retry-After` is waited out.
+- Fixed: `--replay-proxy` ignored `--rate`.
+- Fixed: titles and redirects from the target were printed with any control characters they held, so a page could send escape codes to your terminal.
+
 ## 0.5.0
 
 Cloudflare in front of the target, and cookies a site hands out while you scan.

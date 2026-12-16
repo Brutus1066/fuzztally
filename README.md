@@ -4,6 +4,8 @@
 
 A web content-discovery fuzzer in Rust. You put a marker word anywhere in a request, it tries every word in your wordlists, and it tells you what happened to **every** word: found, not found, or still unfinished. Nothing is dropped without a message.
 
+It also says what it found: technology, login and upload forms, exposed `.env` or `.git` files, secrets (by kind, never by value) and API endpoints. It can follow what pages and scripts link to, and AI agents can run it through its built-in [MCP server](#for-ai-agents).
+
 Use it only on sites you own or are allowed to test. It has no way around firewalls, rate limits or logins, and it slows down when a site pushes back.
 
 ![fuzztally finding the one real page on a site that answers 200 to everything, then scanning inside a folder it found](docs/screenshot.png)
@@ -70,6 +72,9 @@ Other things you can do:
 | `-e php,bak` | also try every word with each extension: `admin`, `admin.php`, `admin.bak` |
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
+| `--crawl` | follow what found pages, scripts, source maps and API descriptions name (see below) |
+| `--options` | ask each hit which methods it allows, with one `OPTIONS` request |
+| `--brief` | print one short, ranked JSON report, made for programs and AI agents |
 | `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
 | `--request FILE` | send a saved raw request, with the marker anywhere in it (`--scheme http` if the site is not HTTPS) |
 | `-u` (repeated), `--urls-file FILE` | several sites with the same path after the host; each one is scanned with its own calibration |
@@ -93,11 +98,48 @@ Other things you can do:
 | `--resume FILE` | finish what an earlier scan left over, `--recursion` and `--backups` included |
 | `-t`, `--timeout`, `--retries` | threads (20), seconds per reply (10), retry rounds (3) |
 
-Filter fields: `status`, `size`, `words`, `lines`, `time` (milliseconds the reply took), `type`, `title`, `redirect`, `body`, `word`. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets. Hidden hits are still counted, and the summary says how many.
+Filter fields: `status`, `size`, `words`, `lines`, `time` (milliseconds the reply took), `type`, `title`, `redirect`, `body`, `word`, and `header.NAME` for any reply header. A header that is not there is empty, so `--match 'header.x-frame-options = ""'` finds pages without one. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets; `not` binds tightest, then `and`, then `or`. Hidden hits are still counted, and the summary says how many.
 
 Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped.
 
 Words added by `--target-words` are scanned and counted like your own, and kept in the resume file, so a resumed scan uses the same words. Old-copy names are counted too, and the summary says how many there were. Proxy settings in the environment (`HTTP_PROXY` and the like) are not used: requests go where the URL says, or through `-x`.
+
+## What it tells you about a hit
+
+Read from the reply that was already received, so it costs no requests:
+
+- **Tags** such as `login-form`, `upload-form`, `directory-listing`, `stack-trace`, `env-file`, `git-repository`, `database-dump`, `phpinfo`, `api-description`, `source-map`, `auth-required`, and secrets by kind (`private-key`, `aws-key`, `github-token`, `password-in-page` and others). The secret itself is never copied into the output.
+- **Technology** from the `Server`, `X-Powered-By` and generator fields and from cookie names.
+- **Forms** with their method, action and field names, **parameter names** seen in links, and the **endpoints** of an OpenAPI or Swagger description, in JSON or YAML.
+
+The table shows the tags; JSON output has all of it, with a priority of `high`, `medium` or `low`. A tag is a lead to check, not a proven vulnerability.
+
+## Following what the site names
+
+```
+fuzztally -u https://site.test/TALLY -w words.txt --crawl
+```
+
+`--crawl` reads the start page, `robots.txt`, the sitemaps and every page found: links, paths written in JavaScript, source maps, and API descriptions. Each name goes through the same not-found learning and re-checks as a word from your list, so a dead link is not reported.
+
+- Only the site being scanned is asked. `--crawl-depth` (default 3) limits how many steps it follows, and `--crawl-max` (default 2000) how many paths.
+- It only reads: it needs `GET` or `HEAD`, endpoints an API description lists under other methods are reported but not sent, and paths that look like they sign out or delete (`logout`, `delete` and the like) are not requested. That list is a safety net, not a guarantee: on a site where a plain link changes things, do not crawl with a logged-in cookie.
+
+## For AI agents
+
+`--brief` prints one line of JSON: findings ranked by priority, pages that answer the same listed once, endpoints from API descriptions, whether every word got an answer, and what was left if not.
+
+`fuzztally mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with one tool, `scan`. It can only scan the sites you name when you start it:
+
+In a client that reads a JSON configuration:
+
+```json
+{ "mcpServers": { "fuzztally": { "command": "fuzztally", "args": ["mcp", "--allow", "https://staging.example.com"] } } }
+```
+
+A client with an "add server" command takes the same command line: `fuzztally mcp --allow https://staging.example.com`.
+
+`--allow` can be repeated; scheme, host and port must match. `--wordlists DIR` lets the agent name lists in one folder, `--max-time` (default 10m) and `--rate` put a ceiling on every scan. The agent cannot set the `Host` header, follow redirects off the site, use a proxy or read other files. Text in the results comes from the scanned site, so an agent should treat it as data, not as instructions.
 
 ## How it decides
 
@@ -107,13 +149,13 @@ Words added by `--target-words` are scanned and counted like your own, and kept 
 4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch.
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
 
-429 and 503 replies slow the scan down and honour `Retry-After`. If a site refuses 50 requests in a row, fuzztally stops and says so.
+429 and 503 replies slow the scan down and honour `Retry-After` (or `RateLimit-Reset`). If a site refuses 50 requests in a row, fuzztally stops and says so.
 
 **Cloudflare.** A challenge page ("Just a moment...", `cf-mitigated: challenge`) or a Cloudflare block page comes from the protection layer, not from the site, so fuzztally never takes one as an answer: those words are retried, listed as unanswered, counted in the summary (`challenged` in the JSON) and kept for `--resume`, and 8 in a row stop the scan with a message that says what to do. It does not solve challenges, rotate IPs or fake a browser fingerprint. If you are allowed to test the site, open it in a browser and pass that browser's `cf_clearance` cookie and User-Agent (`-b 'cf_clearance=...' -A '...'`; the clearance only works with the same User-Agent and IP address), ask the owner to allow your address, or lower `--rate`. A plain 403 or 503 from the site behind Cloudflare is still an ordinary answer.
 
 ## How it compares
 
-I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each; the fuzztally column is from 0.4.0 (the same in every cell as 0.2.0). The cell is "runs where the tool reported exactly the real pages".
+I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each; all columns were measured again with 0.6.0 (only hits inside the folder under test count, for every tool). The cell is "runs where the tool reported exactly the real pages".
 
 | Scenario | fuzztally | ffuf 2.3.0 | ffuf -ac | feroxbuster 2.14.0 |
 |---|---|---|---|---|
@@ -141,8 +183,9 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 
 ## Limits
 
-- `--target-words` reads the page being scanned, `robots.txt` and the sitemaps once, before the scan. It does not read pages found during the scan, or JavaScript files.
-- `--recursion` needs the marker at the very end of the URL, and `--backups` needs it in the path; both work with one wordlist.
+- `--target-words` adds words from the start page, `robots.txt` and the sitemaps once, before the scan. To follow pages and scripts found during the scan, use `--crawl`.
+- `--crawl` reads paths written as text. A path a script builds from pieces at run time is missed, and it does not run JavaScript.
+- `--recursion` and `--crawl` need the marker at the very end of the URL, and `--backups` needs it in the path; all work with one wordlist.
 - There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
 - Hits are printed when each folder is finished, not one by one: every hit is asked for again after its batch passes the drift check, and only then is it known to be real. The status line counts them as they pass.
 - Several targets must have the same path after the host. `--rate` and `--delay` apply to the whole run, one target after another, not to each target separately.

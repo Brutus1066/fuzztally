@@ -9,6 +9,12 @@
 //! plus `/`, or the status is one the user listed with `--recursion-status`. A folder is
 //! scanned once, and never deeper than `--recursion-depth`, which also ends loops such as
 //! `/a/a/a/...` on servers that answer for every depth.
+//!
+//! With `--crawl`, the paths that found pages name (links, scripts, source maps, API
+//! descriptions) become more jobs, one per folder, with those names as their words. They
+//! are calibrated and checked like any other word, so a link to a page that is gone is
+//! not reported. Only the site being scanned is asked, and paths that look like they sign
+//! out or delete something are left alone.
 
 use crate::engine::{Hit, Options, Report, WordResult, scan_blocking};
 use crate::filter::{Filter, View};
@@ -22,6 +28,8 @@ pub enum JobKind {
     Folder,
     /// Old-copy names of the files found in one folder.
     Copies,
+    /// Names in one folder that found pages link to.
+    Crawl,
 }
 
 impl JobKind {
@@ -29,6 +37,7 @@ impl JobKind {
         match self {
             JobKind::Folder => "folder",
             JobKind::Copies => "copies",
+            JobKind::Crawl => "crawl",
         }
     }
 }
@@ -39,7 +48,7 @@ pub struct Job {
     /// The template URL, e.g. `https://site.test/docs/TALLY`.
     pub url: String,
     pub depth: usize,
-    /// The words of a copies job. A folder job uses the plan's wordlist.
+    /// The words of a copies or crawl job. A folder job uses the plan's wordlist.
     pub words: Option<Vec<String>>,
     /// Only these word positions (when resuming a job that was partly done).
     pub only: Option<Vec<usize>>,
@@ -56,12 +65,14 @@ impl Job {
 pub struct Start {
     pub jobs: Vec<Job>,
     pub done: Vec<(JobKind, String)>,
+    /// URLs an earlier run's crawl jobs already cover.
+    pub asked: Vec<String>,
 }
 
 impl Start {
     /// One folder job for each target, in the order given.
     pub fn fresh(plan: &Plan) -> Start {
-        Start { jobs: plan.targets.iter().map(|t| Job::folder(t.clone(), 0)).collect(), done: vec![] }
+        Start { jobs: plan.targets.iter().map(|t| Job::folder(t.clone(), 0)).collect(), done: vec![], asked: vec![] }
     }
 }
 
@@ -96,6 +107,120 @@ pub struct Run {
     /// Why jobs were not started, when the run itself stopped them (the time limit was
     /// reached between two jobs).
     pub stopped: Option<String>,
+    /// What `--crawl` left out, and why.
+    pub notes: Vec<String>,
+}
+
+/// Settings of `--crawl`.
+pub struct Crawl {
+    /// How many steps from the start a page may be for its links to be followed.
+    pub max_depth: usize,
+    /// At most this many paths are taken from pages in one run.
+    pub max_paths: usize,
+    /// URLs named by the start page, robots.txt and the sitemaps.
+    pub seeds: Vec<String>,
+}
+
+/// Files that are only looks or media: asking for them says nothing.
+const SKIP_EXT: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "css", "woff", "woff2", "ttf", "otf", "eot",
+    "mp4", "webm", "mp3", "wav", "ogg",
+];
+
+/// Names that change something when asked for.
+const DANGEROUS: &[&str] = &[
+    "logout", "log-out", "log_out", "logoff", "signout", "sign-out", "sign_out", "delete", "destroy", "remove",
+    "unsubscribe", "shutdown", "reboot",
+];
+
+/// The crawl's memory over one run.
+#[derive(Default)]
+struct Named {
+    /// URLs already queued by the crawl, or already sent by any job.
+    known: HashSet<String>,
+    taken: usize,
+    left_alone: Vec<String>,
+    over_limit: usize,
+}
+
+impl Named {
+    /// Jobs for the paths in `links` that nothing asked for yet, one per folder. Every
+    /// folder on the way to a path is asked for too.
+    fn jobs(&mut self, links: &[String], marker: &str, markers: &[&str], depth: usize, max_paths: usize) -> Vec<Job> {
+        let mut by_dir: Vec<(String, Vec<String>)> = Vec::new();
+        for link in links {
+            let Some(base) = origin(link) else { continue };
+            let path = link[base.len()..].split(['?', '#']).next().unwrap_or("");
+            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            let mut dir = format!("{base}/");
+            for (i, part) in parts.iter().enumerate() {
+                let folder = i + 1 < parts.len() || path.ends_with('/');
+                let name = if folder { format!("{part}/") } else { (*part).to_string() };
+                let url = format!("{dir}{name}");
+                let next_dir = format!("{dir}{part}/");
+                // Cloudflare's own paths, not the site's
+                if *part == "cdn-cgi" {
+                    break;
+                }
+                let lower = part.to_ascii_lowercase();
+                let (stem, ext) = lower.rsplit_once('.').unwrap_or((&lower, ""));
+                if DANGEROUS.contains(&stem) {
+                    if !self.left_alone.contains(&url) {
+                        self.left_alone.push(url);
+                    }
+                    break;
+                }
+                // a marker in the path would be replaced by the word
+                if markers.iter().any(|m| url.contains(m)) || !sent_as_written(&url) {
+                    break;
+                }
+                if !(!folder && SKIP_EXT.contains(&ext)) && !self.known.contains(&url) {
+                    if self.taken >= max_paths {
+                        self.over_limit += 1;
+                    } else {
+                        self.taken += 1;
+                        self.known.insert(url);
+                        match by_dir.iter_mut().find(|(d, _)| *d == dir) {
+                            Some((_, words)) => words.push(name),
+                            None => by_dir.push((dir.clone(), vec![name])),
+                        }
+                    }
+                }
+                dir = next_dir;
+            }
+        }
+        by_dir
+            .into_iter()
+            .map(|(dir, words)| Job { kind: JobKind::Crawl, url: format!("{dir}{marker}"), depth, words: Some(words), only: None })
+            .collect()
+    }
+
+    fn notes(&self) -> Vec<String> {
+        let mut n = Vec::new();
+        if !self.left_alone.is_empty() {
+            let shown: Vec<&str> = self.left_alone.iter().take(5).map(String::as_str).collect();
+            let more = self.left_alone.len().saturating_sub(shown.len());
+            n.push(format!(
+                "--crawl did not request {} that may sign out or delete: {}{}",
+                if self.left_alone.len() == 1 { "1 path".to_string() } else { format!("{} paths", self.left_alone.len()) },
+                shown.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
+        }
+        if self.over_limit > 0 {
+            n.push(format!("--crawl reached its limit; {} more named paths were not asked for (--crawl-max)", self.over_limit));
+        }
+        n
+    }
+}
+
+/// True if the URL parser leaves this URL as it is, so the path asked is the path named.
+fn sent_as_written(url: &str) -> bool {
+    !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        && reqwest::Url::parse(url).is_ok_and(|u| {
+            let after = |s: &str| s.split_once("://").and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string()));
+            after(u.as_str()) == after(url)
+        })
 }
 
 pub struct Recursion {
@@ -116,6 +241,7 @@ pub fn view_of<'a>(r: &'a WordResult, h: &'a Hit) -> View<'a> {
         redirect: h.redirect.as_deref().unwrap_or(""),
         body: &h.body,
         word: r.words.first().map_or("", String::as_str),
+        headers: &h.headers,
     }
 }
 
@@ -231,12 +357,14 @@ fn copies_jobs(fr: &FolderReport, plan: &Plan, marker: &str, depth: usize) -> Ve
 
 /// Runs the jobs in `start`, and the ones they lead to, breadth first. `on_folder` is
 /// called as soon as each job is done, so output can start early.
+#[allow(clippy::too_many_arguments)] // each is a separate choice of the caller
 pub fn run(
     plan: &Plan,
     opts: &Options,
     filter: &Filter,
     recursion: Option<&Recursion>,
     backups: bool,
+    crawl: Option<&Crawl>,
     start: Start,
     on_folder: &mut dyn FnMut(&FolderReport),
 ) -> Result<Run, String> {
@@ -256,9 +384,16 @@ pub fn run(
             p.jobs_known.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         }
     };
+    let markers: Vec<&str> = plan.specs.iter().map(|s| s.name.as_str()).collect();
+    let mut named = Named { known: start.asked.into_iter().collect(), ..Named::default() };
+    // every URL a job has sent
+    let mut sent: HashSet<String> = HashSet::new();
+    if let Some(c) = crawl {
+        queue.extend(named.jobs(&c.seeds, &marker, &markers, 1, c.max_paths));
+    }
     known(queue.len());
 
-    while let Some(job) = queue.pop_front() {
+    while let Some(mut job) = queue.pop_front() {
         if !stopped && opts.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             stopped = true;
             run.stopped = Some("the time limit (--max-time) was reached".into());
@@ -267,7 +402,22 @@ pub fn run(
             run.not_scanned.push(job);
             continue;
         }
+        // names another job has sent meanwhile are not asked again
+        if job.kind == JobKind::Crawl && job.only.is_none() {
+            let dir = job.url.strip_suffix(marker.as_str()).unwrap_or(&job.url).to_string();
+            if let Some(words) = &mut job.words {
+                words.retain(|w| !sent.contains(&format!("{dir}{w}")));
+                if words.is_empty() {
+                    if let Some(p) = &progress {
+                        p.jobs_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    continue;
+                }
+            }
+        }
         let report = scan_blocking(plan_for(plan, &job), opts.clone(), job.only.clone())?;
+        sent.extend(report.results.iter().map(|r| r.request.url.clone()));
+        named.known.extend(report.results.iter().map(|r| r.request.url.clone()));
         stopped = report.stopped.is_some();
         if let Some(p) = &progress {
             p.jobs_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -287,7 +437,7 @@ pub fn run(
         }
         let fr = FolderReport { kind: job.kind, url: job.url, depth: job.depth, words: job.words, report, shown, hidden };
 
-        if fr.kind == JobKind::Folder {
+        if fr.kind != JobKind::Copies {
             if backups {
                 // checked right after their folder, before the folders below it
                 for j in copies_jobs(&fr, plan, &marker, fr.depth).into_iter().rev() {
@@ -309,10 +459,27 @@ pub fn run(
                 }
             }
         }
+        if let Some(c) = crawl
+            && fr.depth < c.max_depth
+        {
+            let mut links = Vec::new();
+            for (r, h) in fr.shown_hits() {
+                links.extend(h.facts.links.iter().cloned());
+                // where a redirect on this site leads
+                if let Some(to) = h.redirect.as_deref().and_then(|to| crate::harvest::resolve(&r.request.url, to)) {
+                    links.push(to);
+                }
+            }
+            // links never lead off the site that was scanned
+            let base = origin(&fr.url).map(str::to_ascii_lowercase);
+            links.retain(|l| origin(l).map(str::to_ascii_lowercase) == base);
+            queue.extend(named.jobs(&links, &marker, &markers, fr.depth + 1, c.max_paths));
+        }
         known(queue.len() - queued_before);
         on_folder(&fr);
         run.folders.push(fr);
     }
+    run.notes = named.notes();
     Ok(run)
 }
 
@@ -337,7 +504,32 @@ mod tests {
             body: String::new(),
             confirmed: true,
             time_ms: 0,
+            facts: Default::default(),
+            headers: vec![],
         }
+    }
+
+    #[test]
+    fn crawl_paths_become_jobs_per_folder() {
+        let mut n = Named::default();
+        let links: Vec<String> = [
+            "http://h/a/b.js", "http://h/a/c/", "http://h/logo.png", "http://h/account/logout",
+            "http://h/x/TALLY", "http://h/a/b.js", "http://h/",
+        ]
+        .map(String::from)
+        .to_vec();
+        let jobs = n.jobs(&links, "TALLY", &["TALLY"], 1, 100);
+        let got: Vec<(&str, Vec<&str>)> =
+            jobs.iter().map(|j| (j.url.as_str(), j.words.iter().flatten().map(String::as_str).collect())).collect();
+        assert_eq!(
+            got,
+            vec![("http://h/TALLY", vec!["a/", "account/", "x/"]), ("http://h/a/TALLY", vec!["b.js", "c/"])]
+        );
+        assert_eq!(n.left_alone, vec!["http://h/account/logout"]);
+        // known paths are not queued twice, and the limit is counted
+        assert!(n.jobs(&links, "TALLY", &["TALLY"], 1, 100).is_empty());
+        assert!(n.jobs(&["http://h/new".to_string()], "TALLY", &["TALLY"], 1, 5).is_empty());
+        assert_eq!(n.over_limit, 1);
     }
 
     #[test]

@@ -201,31 +201,45 @@ async fn fetch(client: &reqwest::Client, url: &str, headers: &[(String, String)]
     Err("too many redirects".into())
 }
 
-/// Reads the page at `page_url`, robots.txt and the sitemaps of its site, and returns
-/// the words they name that are not in `known` yet.
-pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
+/// One place that names paths: what it is, the URL its links are relative to, and them.
+struct Source {
+    name: String,
+    base: String,
+    links: Vec<String>,
+}
+
+struct Sources {
+    list: Vec<Source>,
+    skipped: Vec<(String, String)>,
+    requests: u64,
+}
+
+/// Reads the page at `page_url`, robots.txt and the sitemaps of its site. With `deep`,
+/// the page's scripts and strings are read for paths too, not only its links.
+async fn read_sources(page_url: &str, headers: &[(String, String)], opts: &Options, deep: bool) -> Result<Sources, String> {
     let client = build_client(opts, opts.proxy.as_deref())?;
     let base = origin(page_url).ok_or_else(|| format!("'{page_url}' is not a URL"))?;
-    let mut known: HashSet<String> = known.iter().cloned().collect();
-    let mut h = Harvest::default();
-    let mut words = Vec::new();
+    let mut out = Sources { list: vec![], skipped: vec![], requests: 0 };
 
-    match fetch(&client, page_url, headers, opts.max_body, &mut h.requests).await {
+    match fetch(&client, page_url, headers, opts.max_body, &mut out.requests).await {
         Ok(f) => {
-            let n = add_from(&html_links(&f.body), &f.url, &mut known, &mut words);
-            h.sources.push((format!("links on {page_url}"), n));
+            let links = if deep {
+                crate::insight::read(&f.url, 200, "text/html", &Default::default(), &f.body).links
+            } else {
+                html_links(&f.body)
+            };
+            out.list.push(Source { name: format!("links on {page_url}"), base: f.url, links });
         }
-        Err(e) => h.skipped.push((page_url.to_string(), e)),
+        Err(e) => out.skipped.push((page_url.to_string(), e)),
     }
 
     let robots_url = format!("{base}/robots.txt");
     let mut sitemaps = vec![format!("{base}/sitemap.xml")];
-    match fetch(&client, &robots_url, headers, opts.max_body, &mut h.requests).await {
+    match fetch(&client, &robots_url, headers, opts.max_body, &mut out.requests).await {
         Ok(f) => {
-            let (paths, named) = robots(&f.body);
-            let mut n = add_from(&paths, &f.url, &mut known, &mut words);
+            let (mut links, named) = robots(&f.body);
             // the sitemap file names are words too, and the sitemaps are read below
-            n += add_from(&named, &f.url, &mut known, &mut words);
+            links.extend(named.iter().cloned());
             for s in named {
                 if let Some(abs) = resolve(&f.url, &s)
                     && !sitemaps.contains(&abs)
@@ -233,9 +247,9 @@ pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Option
                     sitemaps.push(abs);
                 }
             }
-            h.sources.push(("robots.txt".into(), n));
+            out.list.push(Source { name: "robots.txt".into(), base: f.url, links });
         }
-        Err(e) => h.skipped.push(("robots.txt".into(), e)),
+        Err(e) => out.skipped.push(("robots.txt".into(), e)),
     }
 
     let mut read = 0;
@@ -244,12 +258,12 @@ pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Option
         let url = sitemaps[i].clone();
         i += 1;
         let name = url[base.len()..].to_string();
-        match fetch(&client, &url, headers, opts.max_body, &mut h.requests).await {
+        match fetch(&client, &url, headers, opts.max_body, &mut out.requests).await {
             Ok(f) => {
                 read += 1;
-                let locs = sitemap_locs(&f.body);
+                let links = sitemap_locs(&f.body);
                 // a sitemap index lists more sitemaps
-                for l in &locs {
+                for l in &links {
                     if l.to_ascii_lowercase().ends_with(".xml")
                         && let Some(abs) = resolve(&f.url, l)
                         && !sitemaps.contains(&abs)
@@ -257,22 +271,60 @@ pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Option
                         sitemaps.push(abs);
                     }
                 }
-                let n = add_from(&locs, &f.url, &mut known, &mut words);
-                h.sources.push((name, n));
+                out.list.push(Source { name, base: f.url, links });
             }
-            Err(e) => h.skipped.push((name, e)),
+            Err(e) => out.skipped.push((name, e)),
         }
     }
-    h.words = words;
+    Ok(out)
+}
+
+/// Reads the page at `page_url`, robots.txt and the sitemaps of its site, and returns
+/// the words they name that are not in `known` yet.
+pub async fn collect(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
+    let s = read_sources(page_url, headers, opts, false).await?;
+    let mut known: HashSet<String> = known.iter().cloned().collect();
+    let mut h = Harvest { skipped: s.skipped, requests: s.requests, ..Harvest::default() };
+    for src in s.list {
+        let n = add_from(&src.links, &src.base, &mut known, &mut h.words);
+        h.sources.push((src.name, n));
+    }
     Ok(h)
 }
 
+/// The same-site URLs the start page, robots.txt and the sitemaps name, for `--crawl`,
+/// and how many requests reading them took.
+pub async fn seeds(page_url: &str, headers: &[(String, String)], opts: &Options) -> Result<(Vec<String>, u64), String> {
+    let s = read_sources(page_url, headers, opts, true).await?;
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    for src in &s.list {
+        for link in &src.links {
+            // robots.txt wildcards are not paths
+            let link = link.strip_suffix('$').unwrap_or(link);
+            if link.contains('*') {
+                continue;
+            }
+            if let Some(abs) = resolve(&src.base, link)
+                && seen.insert(abs.clone())
+            {
+                urls.push(abs);
+            }
+        }
+    }
+    Ok((urls, s.requests))
+}
+
 pub fn collect_blocking(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?
-        .block_on(collect(page_url, headers, opts, known))
+    runtime()?.block_on(collect(page_url, headers, opts, known))
+}
+
+pub fn seeds_blocking(page_url: &str, headers: &[(String, String)], opts: &Options) -> Result<(Vec<String>, u64), String> {
+    runtime()?.block_on(seeds(page_url, headers, opts))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@ use clap::Parser;
 use fuzztally::engine::{self, Options, Outcome, Progress};
 use fuzztally::output::{self, Format, Record, Summary};
 use fuzztally::resume::{Saved, SavedJob, State};
-use fuzztally::run::{self, FolderReport, JobKind, Recursion, Start};
-use fuzztally::{cli::Args, harvest, prepare::prepare, resume};
+use fuzztally::run::{self, Crawl, FolderReport, JobKind, Recursion, Start};
+use fuzztally::{brief, cli::Args, harvest, insight, mcp, prepare::prepare, resume};
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,6 +102,12 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(1)
 }
 
+/// Text from the target, safe to print: no control characters, so a page cannot send
+/// escape codes to the terminal.
+fn plain(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// What to show for a hit: the path when the marker is in the URL, else the words.
 fn label(url_has_marker: bool, r: &fuzztally::engine::WordResult) -> String {
     if url_has_marker {
@@ -120,10 +126,23 @@ enum Out {
     Table,
     Jsonl,
     Silent,
+    Brief,
 }
 
-fn record(r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit) -> Record {
+fn record(r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit, kind: JobKind) -> Record {
     Record {
+        priority: insight::priority(h.status, &h.facts),
+        tags: h.facts.tags.clone(),
+        tech: h.facts.tech.clone(),
+        forms: h.facts.forms.clone(),
+        params: h.facts.params.clone(),
+        allow: h.facts.allow.clone(),
+        api: h.facts.api.clone(),
+        found_by: match kind {
+            JobKind::Folder => "wordlist",
+            JobKind::Copies => "old-copy",
+            JobKind::Crawl => "crawl",
+        },
         method: r.request.method.clone(),
         url: r.request.url.clone(),
         status: h.status,
@@ -142,9 +161,11 @@ fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, out: 
     let mut stdout = std::io::stdout().lock();
     match out {
         Out::Table => {}
+        // printed once, at the end
+        Out::Brief => return,
         Out::Jsonl => {
             for (r, h) in f.shown_hits() {
-                let _ = writeln!(stdout, "{}", output::json_line(&record(r, h)));
+                let _ = writeln!(stdout, "{}", output::json_line(&record(r, h, f.kind)));
             }
             let _ = stdout.flush();
             return;
@@ -163,17 +184,24 @@ fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, out: 
         match f.kind {
             JobKind::Folder => println!("{}  ({n} words)", f.url),
             JobKind::Copies => println!("{}  (old copies of the files found, {n} names)", f.url),
+            JobKind::Crawl => println!("{}  (named by pages found, {n} names)", plain(&f.url)),
         }
     }
     let hits: Vec<_> = f.shown_hits().collect();
-    let width = hits.iter().map(|(r, _)| label(url_has_marker, r).chars().count()).max().unwrap_or(0).min(60);
+    let width = hits.iter().map(|(r, _)| plain(&label(url_has_marker, r)).chars().count()).max().unwrap_or(0).min(60);
     for (r, h) in hits {
-        let mut line = format!("{:<3}  {:<width$}  {:>8}", h.status, label(url_has_marker, r), size(h.raw_len));
+        let mut line = format!("{:<3}  {:<width$}  {:>8}", h.status, plain(&label(url_has_marker, r)), size(h.raw_len));
         if let Some(to) = &h.redirect {
-            line.push_str(&format!("  -> {to}"));
+            line.push_str(&format!("  -> {}", plain(to)));
         }
         if let Some(t) = &h.title {
-            line.push_str(&format!("  \"{t}\""));
+            line.push_str(&format!("  \"{}\"", plain(t)));
+        }
+        if !h.facts.tags.is_empty() {
+            line.push_str(&format!("  [{}]", h.facts.tags.join(", ")));
+        }
+        if !h.facts.allow.is_empty() {
+            line.push_str(&format!("  allows {}", h.facts.allow.join(" ")));
         }
         if !h.confirmed {
             line.push_str("  (not fully confirmed: a confirming request failed)");
@@ -225,7 +253,10 @@ fn resume_extra(a: &Args, targets: &[String]) -> String {
     if a.target_words {
         e.push_str("target-words;");
     }
-    if a.recursion || a.backups {
+    if a.crawl {
+        e.push_str(&format!("crawl {} {};", a.crawl_depth, a.crawl_max));
+    }
+    if a.recursion || a.backups || a.crawl {
         // the filters decide which hits are entered as folders or get old-copy checks
         e.push_str(&format!(
             "filters {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?};",
@@ -239,7 +270,21 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n as u64), if n == 1 { one } else { many })
 }
 
+/// Headers for reading the site: those with a marker are part of the scan only.
+fn site_headers(plan: &fuzztally::prepare::Plan) -> Vec<(String, String)> {
+    plan.template
+        .headers
+        .iter()
+        .filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name)))
+        .cloned()
+        .collect()
+}
+
 fn main() -> ExitCode {
+    let mut raw = std::env::args().skip(1);
+    if raw.next().as_deref() == Some("mcp") {
+        return mcp::main(raw);
+    }
     // clap exits with 2 on a usage error, which here means "words left unfinished".
     // Usage errors exit with 1 instead; --help and --version still exit with 0.
     let args = match Args::try_parse() {
@@ -314,6 +359,8 @@ fn main() -> ExitCode {
         Out::Jsonl
     } else if args.silent {
         Out::Silent
+    } else if args.brief {
+        Out::Brief
     } else {
         Out::Table
     };
@@ -333,9 +380,12 @@ fn main() -> ExitCode {
         deadline: max_time.map(|m| started + m),
         follow_redirects: args.follow_redirects,
         jar: args.keep_cookies.then(|| Arc::new(fuzztally::cookies::Jar::new())),
+        ask_options: args.options,
         progress: Some(progress.clone()),
         ..Options::default()
     };
+    // scripts and source maps are large, and --crawl reads them
+    let opts = if args.crawl { Options { max_body: 4 << 20, ..opts } } else { opts };
     // a bad proxy is an error before anything is sent
     if let Err(e) = engine::build_client(&opts, opts.proxy.as_deref()) {
         return fail(e);
@@ -363,14 +413,7 @@ fn main() -> ExitCode {
         None if args.target_words => {
             let list = plan.path_list().expect("checked by prepare");
             let page = plan.folder_url(list);
-            // headers with a marker in them are part of the scan, not of reading the site
-            let headers: Vec<(String, String)> = plan
-                .template
-                .headers
-                .iter()
-                .filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name)))
-                .cloned()
-                .collect();
+            let headers = site_headers(&plan);
             match harvest::collect_blocking(&page, &headers, &opts, &plan.lists[list].words) {
                 Ok(h) => {
                     setup_requests = h.requests;
@@ -416,14 +459,43 @@ fn main() -> ExitCode {
                 ));
             }
             eprintln!("{line}");
-            (Start { jobs, done: done.iter().map(|j| (j.kind, j.url.clone())).collect() }, done)
+            let marker = &plan.specs[0].name;
+            let asked = s
+                .jobs
+                .iter()
+                .filter(|j| j.kind == JobKind::Crawl)
+                .flat_map(|j| {
+                    let dir = j.url.strip_suffix(marker.as_str()).unwrap_or(&j.url);
+                    j.words.iter().flatten().map(move |w| format!("{dir}{w}"))
+                })
+                .collect();
+            (Start { jobs, done: done.iter().map(|j| (j.kind, j.url.clone())).collect(), asked }, done)
         }
         None => (Start::fresh(&plan), vec![]),
     };
 
+    let crawl = args.crawl.then(|| {
+        let mut seeds = Vec::new();
+        // a resumed scan keeps the jobs it saved and reads nothing again
+        if saved.is_none() {
+            let headers = site_headers(&plan);
+            for t in &plan.targets {
+                let page = t.strip_suffix(plan.specs[0].name.as_str()).unwrap_or(t);
+                match harvest::seeds_blocking(page, &headers, &opts) {
+                    Ok((urls, requests)) => {
+                        setup_requests += requests;
+                        seeds.extend(urls);
+                    }
+                    Err(e) => eprintln!("note: --crawl could not read {page} ({e})"),
+                }
+            }
+        }
+        Crawl { max_depth: args.crawl_depth, max_paths: args.crawl_max, seeds }
+    });
+
     let target = plan.template.url.clone();
     let url_has_marker = plan.specs.iter().any(|s| target.contains(&s.name));
-    let show_headers = recursion.is_some() || args.backups || plan.targets.len() > 1;
+    let show_headers = recursion.is_some() || args.backups || args.crawl || plan.targets.len() > 1;
     let ticker = status.as_ref().map(|s| s.start());
     let mut on_folder = |f: &FolderReport| {
         if let Some(s) = &status {
@@ -434,7 +506,7 @@ fn main() -> ExitCode {
         }
         print_folder(f, url_has_marker, show_headers, out);
     };
-    let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, start, &mut on_folder);
+    let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, crawl.as_ref(), start, &mut on_folder);
     if let (Some(s), Some(t)) = (&status, ticker) {
         s.done.store(true, Ordering::Relaxed);
         let _ = t.join();
@@ -474,8 +546,14 @@ fn main() -> ExitCode {
         retried += t.retried;
         stopped = stopped.or_else(|| f.report.stopped.clone());
         for (r, h) in f.shown_hits() {
-            records.push(record(r, h));
+            records.push(record(r, h, f.kind));
         }
+    }
+    // --recursion and --crawl can both reach a page; it is listed once
+    let mut listed = std::collections::HashSet::new();
+    records.retain(|r| listed.insert((r.method.clone(), r.url.clone())));
+    for note in &run.notes {
+        eprintln!("note: {note}");
     }
     let stopped = stopped.or_else(|| run.stopped.clone());
     sum.stopped = stopped.clone();
@@ -547,6 +625,23 @@ fn main() -> ExitCode {
                 Err(e) => eprintln!("replay: {e}"),
             }
         }
+    }
+
+    if out == Out::Brief {
+        let unfinished: Vec<String> = run
+            .folders
+            .iter()
+            .flat_map(|f| &f.report.results)
+            .filter(|r| matches!(r.outcome, Outcome::Unanswered(_) | Outcome::Unstable | Outcome::NotTried))
+            .map(|r| r.request.url.clone())
+            .chain(run.not_scanned.iter().map(|j| j.url.clone()))
+            .collect();
+        let mut notes = run.notes.clone();
+        notes.extend(plan.warnings.iter().cloned());
+        notes.extend(run.folders.iter().flat_map(|f| f.report.warnings.iter().cloned()));
+        notes.dedup();
+        print!("{}", brief::render(&sum, &records, &unfinished, &notes));
+        let _ = std::io::stdout().flush();
     }
 
     if let Some(path) = &args.output {

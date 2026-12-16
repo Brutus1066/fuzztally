@@ -2,7 +2,7 @@
 //! a plan id, so it cannot be used with a different scan.
 //!
 //! A scan is a list of jobs (one folder, or several with `--recursion`, plus old-copy
-//! checks with `--backups`). Each job is done, partly done (with the word positions still
+//! checks with `--backups`, and linked names with `--crawl`). Each job is done, partly done (with the word positions still
 //! to do), or not started. Words added by `--target-words` are kept, so a resumed scan
 //! uses the same words.
 //!
@@ -77,7 +77,7 @@ pub struct SavedJob {
     pub depth: usize,
     pub url: String,
     pub state: State,
-    /// The words of a copies job.
+    /// The words of a copies or crawl job.
     pub words: Option<Vec<String>>,
 }
 
@@ -178,12 +178,13 @@ fn parse(path: &str, text: &str) -> Result<(String, String, Saved), String> {
         let kind = match kind {
             Some("folder") => JobKind::Folder,
             Some("copies") => JobKind::Copies,
+            Some("crawl") => JobKind::Crawl,
             _ => return Err(damaged(format!("unknown job in '{line}'"))),
         };
         let depth: usize = depth.and_then(|d| d.parse().ok()).ok_or_else(|| damaged(format!("no depth in '{line}'")))?;
         let url = url.filter(|u| !u.is_empty()).ok_or_else(|| damaged(format!("no URL in '{line}'")))?.to_string();
         let mut words = None;
-        if kind == JobKind::Copies {
+        if kind != JobKind::Folder {
             let mut w = Vec::new();
             while let Some(l) = lines.peek().and_then(|l| l.strip_prefix("word ")) {
                 w.push(l.to_string());
@@ -232,7 +233,7 @@ pub fn read(path: &str, plan: &Plan, extra: &str) -> Result<Saved, String> {
     }
     let marker = &plan.specs[0].name;
     for j in &saved.jobs {
-        if j.kind == JobKind::Copies && !j.url.ends_with(marker.as_str()) {
+        if j.kind != JobKind::Folder && !j.url.ends_with(marker.as_str()) {
             return Err(damaged(format!("'{}' does not end with the marker", j.url)));
         }
         let size = j.words.as_ref().map_or(total, Vec::len);

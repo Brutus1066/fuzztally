@@ -18,6 +18,8 @@ pub struct Response {
     /// Milliseconds from sending the request to the end of the body. Not part of the
     /// fingerprint: it is shown and can be filtered on.
     pub elapsed_ms: u64,
+    /// Headers that say something about the server. Not part of the fingerprint.
+    pub meta: crate::insight::Meta,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +106,7 @@ mod tests {
     use super::*;
 
     fn resp(status: u16, body: &str) -> Response {
-        Response { status, content_type: "text/html; charset=utf-8".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0 }
+        Response { status, content_type: "text/html; charset=utf-8".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0, meta: Default::default() }
     }
 
     #[test]
