@@ -3,6 +3,7 @@
 ## Unreleased (0.7.0)
 
 - `--raw-path` sends the words the URL parser would change (`../x`, `%2e%2e/x`, `a/./b`, `a#b`, `a\b`) exactly as written. A small HTTP/1.1 sender writes the path into the request line; only requests that need it use it, the rest still go through the normal client. It has no proxy and does not follow redirects, and `--raw-path` with `--proxy` is refused; `--replay-proxy` lists such hits as not replayed. Without the flag nothing changes: those words are still named and left out.
+- `--vhost DOMAIN`: find virtual hosts. Each word is tried as WORD.DOMAIN on the server given by `-u`, as both the Host header and the TLS server name, so sites chosen by SNI are found too.
 
 ## 0.6.0
 

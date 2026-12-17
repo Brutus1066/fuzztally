@@ -14,7 +14,7 @@
 //!   keeps refusing, the scan stops and says so.
 
 use crate::challenge;
-use crate::cluster::Clusters;
+use crate::cluster::{Cluster, Clusters};
 use crate::cookies::Jar;
 use crate::fingerprint::{Fingerprint, Response, distance};
 use crate::insight::{self, Facts, Meta};
@@ -40,6 +40,8 @@ const BATCH_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// `--vhost`: connect every name under a domain to fixed addresses.
+    pub connect_to: Option<crate::prepare::Connect>,
     pub concurrency: usize,
     pub timeout: Duration,
     /// Bodies are read up to this many bytes.
@@ -100,6 +102,7 @@ pub struct Progress {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            connect_to: None,
             concurrency: 20,
             timeout: Duration::from_secs(10),
             max_body: 1 << 20,
@@ -303,8 +306,35 @@ fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
             v.push(p.to_string());
         }
     }
+    // The host name, whole: a page often repeats it, and with --vhost it ends in the same
+    // domain for every word, so a word such as `test` for `test.site.test` must be cut out
+    // together with the name, not on its own in both places.
+    if let Some((_, rest)) = req.url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+        v.push(authority.to_string());
+        if let Some((host, port)) = authority.rsplit_once(':')
+            && port.bytes().all(|b| b.is_ascii_digit())
+        {
+            v.push(host.to_string());
+        }
+    }
     v.extend(words.iter().cloned());
     v
+}
+
+/// The reply to random `probe` words as it would read for `words`: each random word that
+/// the reply shows is replaced by the word in the same place. Random words are letters and
+/// digits (with the word's extension or slash), so no other text of the reply can change.
+fn with_words(r: &Response, probe: &[String], words: &[String]) -> Response {
+    let mut out = r.clone();
+    for (p, w) in probe.iter().zip(words) {
+        if p != w {
+            out.body = out.body.replace(p.as_str(), w);
+            out.location = out.location.map(|l| l.replace(p.as_str(), w));
+        }
+    }
+    out
 }
 
 fn refs(v: &[String]) -> Vec<&str> {
@@ -896,14 +926,27 @@ impl Engine {
         let probe_request = self.build(&probe);
         let probe_strip = strip_list(&probe_request, &probe);
         let (again, random) = tokio::join!(self.fetch_retry(&request), self.fetch_retry(&probe_request));
-        if let Ok(r) = random {
-            let pfp = Fingerprint::of(&r, &refs(&probe_strip));
+        if let Ok(r) = &random {
+            let pfp = Fingerprint::of(r, &refs(&probe_strip));
             if self.find(&pfp).is_none() {
                 self.learn(&pfp, "confirmation", &key);
             }
         }
         if let Some(cluster) = self.find(&fp) {
             return done(Outcome::NotFound { cluster }, Some(fp));
+        }
+        // The word may also be ordinary text of the not-found page ("no page called X on
+        // this server", for the word `server`). Cutting the word out then cuts that text
+        // too, and the reply stops looking like the random word's. So the random word's
+        // reply is also compared with the word put where the random word was: if they
+        // match, this reply is the not-found page showing the word.
+        if let Ok(r) = &random
+            && let Some(cluster) = self.find(&Fingerprint::of(r, &refs(&probe_strip)))
+        {
+            let shown = Fingerprint::of(&with_words(r, &probe, &words), &refs(&strip));
+            if Cluster::new(cluster, &shown, "confirmation", false).matches(&fp) {
+                return done(Outcome::NotFound { cluster }, Some(fp));
+            }
         }
 
         let mut facts = insight::read(&request.url, first.status, &first.content_type, &first.meta, &first.body);
@@ -1025,6 +1068,27 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
     Ok(out)
 }
 
+/// Answers every name under one domain with the given addresses, so the name goes into the
+/// Host header and the TLS server name while the connection goes to one server. Other
+/// names are refused: nothing else is ever contacted.
+struct Pinned(crate::prepare::Connect);
+
+impl reqwest::dns::Resolve for Pinned {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let name = name.as_str().to_ascii_lowercase();
+        let ours = name.strip_suffix(self.0.domain.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+        // port 0: the client uses the URL's port
+        let addresses: Vec<std::net::SocketAddr> =
+            self.0.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), 0)).collect();
+        Box::pin(async move {
+            if !ours {
+                return Err(format!("'{name}' is outside the --vhost domain").into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// The HTTP client every request goes through: no redirects followed, the timeout and
 /// certificate choice from `opts`, and `proxy` if one is given. With no proxy, none is
 /// used, not even one set in the environment, so the scan goes where the URL says.
@@ -1035,6 +1099,9 @@ pub fn build_client(opts: &Options, proxy: Option<&str>) -> Result<reqwest::Clie
         .user_agent(concat!("fuzztally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(opts.insecure)
         .no_proxy();
+    if let Some(c) = &opts.connect_to {
+        b = b.dns_resolver(Arc::new(Pinned(c.clone())));
+    }
     if let Some(p) = proxy {
         let ok_scheme = ["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| p.starts_with(s));
         if !ok_scheme {
@@ -1237,7 +1304,7 @@ mod tests {
         let r = Request { method: "GET".into(), url: "https://h.test/api/js?x=1".into(), headers: vec![], body: None };
         assert_eq!(
             strip_list(&r, &["js".into()]),
-            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "js"]
+            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "h.test", "js"]
         );
     }
 
