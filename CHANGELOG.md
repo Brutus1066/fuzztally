@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.7.0)
+## 0.7.0
 
 - `--params-thorough` asks a page where nothing was found again with 8 names per request, for pages that read only the first few names of a request.
 - `--params [FILE]` finds the parameter names each found page reacts to: many names per request, each with its own marker value, compared with how the page answers names it does not know; different groups are cut in halves down to single names, and a name is reported only if it differs again next to a random control. `--params-in post`, `--params-chunk`, `--params-max`. Results are listed under the hits and carried in the JSON (`found_params`), CSV and `--brief` output. Every name is accounted for; failed requests are cut up, never dropped.
