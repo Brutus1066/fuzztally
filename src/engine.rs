@@ -1152,8 +1152,85 @@ pub fn replay_blocking(requests: &[Request], opts: &Options, proxy: &str) -> Res
     runtime()?.block_on(replay(requests, opts, proxy))
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())
+}
+
+/// Sends single requests with everything a scan has: the rate limit, delays, cookies,
+/// retries with backoff, refusal handling and Cloudflare recognition. Used by the steps
+/// that are not a wordlist scan (parameter discovery).
+pub struct Prober {
+    engine: Arc<Engine>,
+}
+
+impl Prober {
+    /// Must be called inside the async runtime: Ctrl-C stops the sending, as in a scan.
+    pub async fn new(opts: Options) -> Result<Prober, String> {
+        let client = build_client(&opts, opts.proxy.as_deref())?;
+        let spec = crate::marker::WordlistSpec { path: String::new(), name: "TALLY".into() };
+        let plan = Plan {
+            template: crate::request::Template { method: "GET".into(), url: "http://localhost/".into(), headers: vec![], body: None },
+            specs: vec![spec],
+            lists: vec![crate::wordlist::Wordlist { words: vec![], duplicates_removed: 0 }],
+            combos: crate::wordlist::Combos::new(vec![0], crate::wordlist::Mode::Clusterbomb),
+            total: 0,
+            warnings: vec![],
+            targets: vec![],
+        };
+        let rate = opts.rate;
+        let prober = Prober {
+            engine: Arc::new(Engine {
+                plan,
+                client,
+                opts,
+                probe_marker: 0,
+                clusters: Mutex::new(Clusters::default()),
+                cluster_shapes: Mutex::new(HashMap::new()),
+                calibrated: Mutex::new(HashMap::new()),
+                requests: AtomicU64::new(0),
+                warnings: Mutex::new(Vec::new()),
+                gate: Gate::new(rate),
+                stop: AtomicBool::new(false),
+                stop_reason: Mutex::new(None),
+                learning_trusted: AtomicBool::new(false),
+                calibration_answers: AtomicU64::new(0),
+                last_error: Mutex::new(None),
+                retrying: AtomicBool::new(false),
+                challenged: AtomicU64::new(0),
+                challenge_streak: AtomicU32::new(0),
+            }),
+        };
+        let e = prober.engine.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                e.halt("stopped with Ctrl-C".into());
+            }
+        });
+        Ok(prober)
+    }
+
+    /// One request, tried again with a short backoff if it gets no usable answer.
+    pub async fn send(&self, req: &Request) -> Result<Response, String> {
+        if let Some(why) = self.stopped() {
+            return Err(format!("stopped: {why}"));
+        }
+        self.engine.fetch_retry(req).await
+    }
+
+    /// Why sending stopped (too many refusals, a time limit, Ctrl-C), if it did.
+    pub fn stopped(&self) -> Option<String> {
+        self.engine.stopped().then(|| self.engine.stop_reason.lock().unwrap().clone().unwrap_or_else(|| "stopped".into()))
+    }
+
+    /// Requests sent so far, retries included.
+    pub fn requests(&self) -> u64 {
+        self.engine.requests.load(Ordering::Relaxed)
+    }
+
+    /// Notes the engine collected (challenge pages and the like).
+    pub fn warnings(&self) -> Vec<String> {
+        self.engine.warnings.lock().unwrap().clone()
+    }
 }
 
 /// Scans `indices` (all words when `None`).

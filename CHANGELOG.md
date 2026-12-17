@@ -2,6 +2,8 @@
 
 ## Unreleased (0.7.0)
 
+- `--params-thorough` asks a page where nothing was found again with 8 names per request, for pages that read only the first few names of a request.
+- `--params [FILE]` finds the parameter names each found page reacts to: many names per request, each with its own marker value, compared with how the page answers names it does not know; different groups are cut in halves down to single names, and a name is reported only if it differs again next to a random control. `--params-in post`, `--params-chunk`, `--params-max`. Results are listed under the hits and carried in the JSON (`found_params`), CSV and `--brief` output. Every name is accounted for; failed requests are cut up, never dropped.
 - `--raw-path` sends the words the URL parser would change (`../x`, `%2e%2e/x`, `a/./b`, `a#b`, `a\b`) exactly as written. A small HTTP/1.1 sender writes the path into the request line; only requests that need it use it, the rest still go through the normal client. It has no proxy and does not follow redirects, and `--raw-path` with `--proxy` is refused; `--replay-proxy` lists such hits as not replayed. Without the flag nothing changes: those words are still named and left out.
 - `--vhost DOMAIN`: find virtual hosts. Each word is tried as WORD.DOMAIN on the server given by `-u`, as both the Host header and the TLS server name, so sites chosen by SNI are found too.
 

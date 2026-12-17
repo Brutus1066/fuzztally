@@ -204,6 +204,26 @@ pub struct Args {
     #[arg(long, value_name = "URL")]
     pub replay_proxy: Option<String>,
 
+    /// After the scan, find which parameter names each page found reacts to: many names per request, narrowed down and confirmed. Takes a file of names, or uses a built-in list
+    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
+    pub params: Option<String>,
+
+    /// Where --params puts the names: get (query string) or post (form body)
+    #[arg(long, value_enum, default_value = "get", value_name = "WHERE")]
+    pub params_in: crate::params::Where,
+
+    /// Names per request for --params
+    #[arg(long, default_value_t = 25, value_name = "N")]
+    pub params_chunk: usize,
+
+    /// Where --params finds nothing on a page, ask it again with fewer names per request (8), in case the page reads only the first few names of a request. About three times the requests for those pages
+    #[arg(long)]
+    pub params_thorough: bool,
+
+    /// Most pages --params looks at
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub params_max: usize,
+
     /// Send words the URL parser would change (../x, %2e%2e/x, a#b, a\b) exactly as written, with fuzztally's own HTTP/1.1 sender (no proxy, no redirects)
     #[arg(long)]
     pub raw_path: bool,
