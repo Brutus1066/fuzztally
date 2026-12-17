@@ -729,7 +729,15 @@ pub async fn discover_page<S: Sender>(s: &S, base: &str, names: &[String], cfg: 
     let mut second = discover(s, base, names, &small).await;
     if second.found.is_empty() {
         let mut d = first;
-        d.notes.push(format!("asked again {THOROUGH_CHUNK} names at a time, in case the page reads only the first few names of a request: nothing more"));
+        d.notes.push(if second.not_tried > 0 || !second.unanswered.is_empty() {
+            format!(
+                "asked again {THOROUGH_CHUNK} names at a time, but not completely ({} not tried, {} unanswered): nothing found so far, and that is not a clean result",
+                second.not_tried,
+                second.unanswered.len()
+            )
+        } else {
+            format!("asked again {THOROUGH_CHUNK} names at a time, in case the page reads only the first few names of a request: nothing more")
+        });
         return d;
     }
     let mut notes = first.notes;
@@ -1136,6 +1144,48 @@ mod tests {
         let d = discover_page(&Page::new(&[]), "http://h.test/p", &names, &Config { thorough: true, ..cfg() }).await;
         assert!(d.found.is_empty());
         assert!(d.notes.iter().any(|n| n.contains("nothing more")), "{:?}", d.notes);
+    }
+
+    /// Answers like the page it wraps until `left` requests have been sent, then fails them all.
+    struct Cutoff<'a> {
+        page: &'a Page,
+        left: Mutex<usize>,
+    }
+
+    impl Sender for Cutoff<'_> {
+        fn stopped(&self) -> Option<String> {
+            None
+        }
+
+        fn send(&self, req: &Request) -> impl Future<Output = Result<Response, String>> + Send {
+            let live = {
+                let mut left = self.left.lock().unwrap();
+                let live = *left > 0;
+                *left = left.saturating_sub(1);
+                live
+            };
+            let answer = if live { Some(self.page.send(req)) } else { None };
+            async move {
+                match answer {
+                    Some(f) => f.await,
+                    None => Err("connection refused".to_string()),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn thorough_does_not_call_a_cut_short_second_pass_clean() {
+        let names = list(100, &[]);
+        let page = Page::new(&[]);
+        // how many requests the first pass takes
+        let _ = discover(&page, "http://h.test/p", &names, &cfg()).await;
+        let first_pass = *page.sent.lock().unwrap();
+        let cut = Cutoff { page: &Page::new(&[]), left: Mutex::new(first_pass) };
+        let d = discover_page(&cut, "http://h.test/p", &names, &Config { thorough: true, ..cfg() }).await;
+        assert!(d.found.is_empty(), "{d:?}");
+        assert!(d.notes.iter().any(|n| n.contains("not completely")), "{:?}", d.notes);
+        assert!(!d.notes.iter().any(|n| n.contains("nothing more")), "{:?}", d.notes);
     }
 
     #[tokio::test]

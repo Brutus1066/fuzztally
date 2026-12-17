@@ -83,7 +83,7 @@ impl StatusLine {
 
 /// One line for a hit announced during the scan.
 fn live_line(url: &str, h: &fuzztally::engine::Hit) -> String {
-    let mut line = format!("hit  {:<3}  {}  {}", h.status, plain(url), size(h.raw_len));
+    let mut line = format!("hit  {:<3}  {}  {}", h.status, url, size(h.raw_len));
     if let Some(to) = &h.redirect {
         line.push_str(&format!("  -> {}", plain(to)));
     }
@@ -96,23 +96,31 @@ fn live_line(url: &str, h: &fuzztally::engine::Hit) -> String {
 /// Hits printed while a folder was still being scanned.
 #[derive(Default)]
 struct Live {
-    announced: Mutex<Vec<String>>,
+    /// Told apart by the words, not the URL: with the word in the body or a header every
+    /// request has the same URL.
+    announced: Mutex<Vec<(Vec<String>, String)>>,
+}
+
+/// Where a hit is: its URL, and the words when they are not already in it.
+fn where_of(r: &fuzztally::engine::WordResult) -> String {
+    let url = plain(&r.request.url);
+    if r.words.iter().all(|w| r.request.url.contains(w.as_str())) { url } else { format!("{url}  [{}]", plain(&r.words.join(" "))) }
 }
 
 impl Live {
     fn announce(&self, status: &StatusLine, r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit) {
-        self.announced.lock().unwrap().push(r.request.url.clone());
+        self.announced.lock().unwrap().push((r.words.clone(), where_of(r)));
         status.clear();
-        eprintln!("{}", live_line(&r.request.url, h));
+        eprintln!("{}", live_line(&where_of(r), h));
     }
 
     /// The folder is done and its table printed: says so for every announced hit that
     /// is not in it (a page learned later explained it, or it was asked again and differed).
     fn settle(&self, f: &FolderReport) {
         let announced = std::mem::take(&mut *self.announced.lock().unwrap());
-        let kept: std::collections::HashSet<&str> = f.shown_hits().map(|(r, _)| r.request.url.as_str()).collect();
-        for url in announced.iter().filter(|u| !kept.contains(u.as_str())) {
-            eprintln!("withdrawn  {}  (not a hit after all)", plain(url));
+        let kept: std::collections::HashSet<&Vec<String>> = f.shown_hits().map(|(r, _)| &r.words).collect();
+        for (_, place) in announced.iter().filter(|(words, _)| !kept.contains(words)) {
+            eprintln!("withdrawn  {place}  (not a hit after all)");
         }
     }
 }
@@ -867,4 +875,30 @@ fn main() -> ExitCode {
         }
     }
     if matches!(code, ExitCode::SUCCESS) { ExitCode::from(2) } else { code }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fuzztally::engine::test_result;
+    use fuzztally::request::Request;
+
+    fn result(url: &str, words: &[&str]) -> fuzztally::engine::WordResult {
+        let mut r = test_result(Request { method: "POST".into(), url: url.into(), headers: vec![], body: Some("a=x".into()) });
+        r.words = words.iter().map(|w| w.to_string()).collect();
+        r
+    }
+
+    #[test]
+    fn a_hit_is_told_apart_by_its_word_when_the_url_is_the_same() {
+        let a = where_of(&result("http://h.test/login", &["admin"]));
+        let b = where_of(&result("http://h.test/login", &["root"]));
+        assert_ne!(a, b);
+        assert!(a.ends_with("[admin]") && b.ends_with("[root]"), "{a} / {b}");
+    }
+
+    #[test]
+    fn a_word_that_is_in_the_url_is_not_repeated() {
+        assert_eq!(where_of(&result("http://h.test/admin", &["admin"])), "http://h.test/admin");
+    }
 }
