@@ -75,3 +75,14 @@ fn a_real_page_that_also_shows_the_word_is_still_found() {
     });
     assert_eq!(found(port, WORDS), vec!["server"]);
 }
+
+#[test]
+fn a_page_that_shows_the_word_in_capitals() {
+    let port = start(|p| {
+        if p == "admin" {
+            return Some("<title>Admin panel</title><form>sign in to manage the estate</form>".into());
+        }
+        Some(format!("<title>Welcome</title><p>THERE IS NO PAGE CALLED {} ON THIS SERVER.</p>", p.to_uppercase()))
+    });
+    assert_eq!(found(port, WORDS), vec!["admin"]);
+}
