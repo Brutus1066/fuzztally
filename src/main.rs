@@ -81,6 +81,42 @@ impl StatusLine {
     }
 }
 
+/// One line for a hit announced during the scan.
+fn live_line(url: &str, h: &fuzztally::engine::Hit) -> String {
+    let mut line = format!("hit  {:<3}  {}  {}", h.status, plain(url), size(h.raw_len));
+    if let Some(to) = &h.redirect {
+        line.push_str(&format!("  -> {}", plain(to)));
+    }
+    if let Some(t) = &h.title {
+        line.push_str(&format!("  \"{}\"", plain(t)));
+    }
+    line
+}
+
+/// Hits printed while a folder was still being scanned.
+#[derive(Default)]
+struct Live {
+    announced: Mutex<Vec<String>>,
+}
+
+impl Live {
+    fn announce(&self, status: &StatusLine, r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit) {
+        self.announced.lock().unwrap().push(r.request.url.clone());
+        status.clear();
+        eprintln!("{}", live_line(&r.request.url, h));
+    }
+
+    /// The folder is done and its table printed: says so for every announced hit that
+    /// is not in it (a page learned later explained it, or it was asked again and differed).
+    fn settle(&self, f: &FolderReport) {
+        let announced = std::mem::take(&mut *self.announced.lock().unwrap());
+        let kept: std::collections::HashSet<&str> = f.shown_hits().map(|(r, _)| r.request.url.as_str()).collect();
+        for url in announced.iter().filter(|u| !kept.contains(u.as_str())) {
+            eprintln!("withdrawn  {}  (not a hit after all)", plain(url));
+        }
+    }
+}
+
 fn size(n: usize) -> String {
     if n < 1024 { format!("{n} B") } else { format!("{:.1} KB", n as f64 / 1024.0) }
 }
@@ -419,6 +455,24 @@ fn main() -> ExitCode {
         progress: Some(progress.clone()),
         ..Options::default()
     };
+    // Hits are printed as they are confirmed, on a terminal only: with the output
+    // redirected, the table at the end of each folder is all there is.
+    let live = (status.is_some() && !args.no_live).then(|| Arc::new(Live::default()));
+    let opts = match (&live, &status) {
+        (Some(live), Some(status)) => {
+            let (live, status, filter) = (live.clone(), status.clone(), filter.clone());
+            Options {
+                on_hit: Some(engine::LiveHit::new(move |r| {
+                    let Outcome::Found(h) = &r.outcome else { return };
+                    if filter.keep(&run::view_of(r, h)) {
+                        live.announce(&status, r, h);
+                    }
+                })),
+                ..opts
+            }
+        }
+        _ => opts,
+    };
     // scripts and source maps are large, and --crawl reads them
     let opts = if args.crawl { Options { max_body: 4 << 20, ..opts } } else { opts };
     let params_list: Option<String> = match args.params.as_deref() {
@@ -554,6 +608,9 @@ fn main() -> ExitCode {
             eprintln!("note: {w}");
         }
         print_folder(f, url_has_marker, show_headers, out);
+        if let Some(live) = &live {
+            live.settle(f);
+        }
     };
     let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, crawl.as_ref(), start, &mut on_folder);
     if let (Some(s), Some(t)) = (&status, ticker) {
