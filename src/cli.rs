@@ -206,6 +206,11 @@ pub struct Args {
     #[arg(short = 'q', long)]
     pub quiet: bool,
 
+    /// Do not print hits while the scan runs. On a terminal each hit is printed as soon
+    /// as it has been confirmed, and listed again, with the rest, when its folder is done
+    #[arg(long)]
+    pub no_live: bool,
+
     /// Print each hit as one line of JSON on standard output (the summary goes to
     /// standard error), for piping into other tools
     #[arg(long, conflicts_with = "silent")]

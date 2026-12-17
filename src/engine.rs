@@ -74,6 +74,26 @@ pub struct Options {
     pub ask_options: bool,
     /// Counters for a status line. Shared by every job of a run.
     pub progress: Option<Arc<Progress>>,
+    /// Called for each hit as soon as its batch has been asked again, while the scan is
+    /// still running. The final report is what counts: a page learned later can still
+    /// explain a hit that was announced.
+    pub on_hit: Option<LiveHit>,
+}
+
+/// A function that is told about hits as they pass their batch's re-check.
+#[derive(Clone)]
+pub struct LiveHit(Arc<dyn Fn(&WordResult) + Send + Sync>);
+
+impl LiveHit {
+    pub fn new(f: impl Fn(&WordResult) + Send + Sync + 'static) -> LiveHit {
+        LiveHit(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for LiveHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveHit")
+    }
 }
 
 /// Live counters, read by the status line while a scan runs.
@@ -114,6 +134,7 @@ impl Default for Options {
             jar: None,
             ask_options: false,
             progress: None,
+            on_hit: None,
         }
     }
 }
@@ -948,6 +969,11 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
                 if let Some(p) = &engine.opts.progress {
                     let hits = results.iter().filter(|r| matches!(r.outcome, Outcome::Found(_))).count();
                     p.hits.fetch_add(hits, Ordering::Relaxed);
+                }
+                if let Some(LiveHit(announce)) = &engine.opts.on_hit {
+                    for r in results.iter().filter(|r| matches!(r.outcome, Outcome::Found(_))) {
+                        announce(r);
+                    }
                 }
                 out.extend(results);
                 break;

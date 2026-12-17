@@ -175,6 +175,12 @@ impl Server {
         self.state.unsafe_methods.load(Ordering::SeqCst)
     }
 
+    /// A function that reports `requests_seen`, for code that outlives a borrow.
+    pub fn counter(&self) -> impl Fn() -> u64 + Send + Sync + 'static {
+        let state = self.state.clone();
+        move || state.total.load(Ordering::SeqCst)
+    }
+
     /// Requests that reached the server, dropped ones included.
     pub fn requests_seen(&self) -> u64 {
         self.state.total.load(Ordering::SeqCst)

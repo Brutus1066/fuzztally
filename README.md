@@ -187,7 +187,7 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 - `--crawl` reads paths written as text. A path a script builds from pieces at run time is missed, and it does not run JavaScript.
 - `--recursion` and `--crawl` need the marker at the very end of the URL, and `--backups` needs it in the path; all work with one wordlist.
 - There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
-- Hits are printed when each folder is finished, not one by one: every hit is asked for again after its batch passes the drift check, and only then is it known to be real. The status line counts them as they pass.
+- On a terminal a hit is also printed as soon as its batch has been asked again and passed the drift check (a `hit` line on standard error), so a long scan shows what it has found while it runs. The table at the end of each folder is the answer: a hit that a page learned later explains, or that differs when asked again, is withdrawn with a `withdrawn` line, and the table leaves it out. Hits the filters hide are not announced. Nothing is printed this way when the output is redirected, with `-q`, or with `--no-live`.
 - Several targets must have the same path after the host. `--rate` and `--delay` apply to the whole run, one target after another, not to each target separately.
 - Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. They are named and left out, never sent changed.
 

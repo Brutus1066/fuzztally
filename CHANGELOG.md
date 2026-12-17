@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (0.7.0)
+
+- Live hits: on a terminal, each hit is printed as soon as it has been confirmed, not only when its folder is done; a hit that is later explained by a learned page is withdrawn. `--no-live` turns it off.
+
 ## 0.6.0
 
 Says more about what it finds, follows what the site names, and works with AI agents.
