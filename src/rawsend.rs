@@ -141,18 +141,25 @@ impl ServerCertVerifier for AcceptAll {
     }
 }
 
-fn tls_config(insecure: bool) -> Result<rustls::ClientConfig, String> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS setup: {e}"))?;
-    let cfg = if insecure {
-        builder.dangerous().with_custom_certificate_verifier(Arc::new(AcceptAll(provider))).with_no_client_auth()
-    } else {
-        use rustls_platform_verifier::BuilderVerifierExt;
-        builder.with_platform_verifier().map_err(|e| format!("TLS setup: {e}"))?.with_no_client_auth()
-    };
-    Ok(cfg)
+/// Built once per kind: setting up the platform verifier is not free.
+fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+    static SECURE: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> = std::sync::OnceLock::new();
+    static ANY: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> = std::sync::OnceLock::new();
+    let cell = if insecure { &ANY } else { &SECURE };
+    cell.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("TLS setup: {e}"))?;
+        let cfg = if insecure {
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(AcceptAll(provider))).with_no_client_auth()
+        } else {
+            use rustls_platform_verifier::BuilderVerifierExt;
+            builder.with_platform_verifier().map_err(|e| format!("TLS setup: {e}"))?.with_no_client_auth()
+        };
+        Ok(Arc::new(cfg))
+    })
+    .clone()
 }
 
 /// The request as bytes: the request line with `path` as it is, then the headers.
@@ -209,7 +216,7 @@ pub async fn send(
         if t.tls {
             let cfg = tls_config(insecure)?;
             let name = ServerName::try_from(t.host.clone()).map_err(|_| format!("'{}' is not a valid TLS name", t.host))?;
-            let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+            let tls = tokio_rustls::TlsConnector::from(cfg)
                 .connect(name, tcp)
                 .await
                 .map_err(|e| format!("connection failed: {e}"))?;
@@ -233,16 +240,22 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let mut chunk = [0u8; 8192];
     // the head
     let (status, headers, head_len) = loop {
-        let mut raw = [httparse::EMPTY_HEADER; 128];
+        let mut raw = [httparse::EMPTY_HEADER; 256];
         let mut resp = httparse::Response::new(&mut raw);
         match resp.parse(&buf) {
             Ok(httparse::Status::Complete(n)) => {
+                let code = resp.code.unwrap_or(0);
+                // 100 Continue, 103 Early Hints and the like come before the real reply
+                if (100..200).contains(&code) && code != 101 {
+                    buf.drain(..n);
+                    continue;
+                }
                 let headers = resp
                     .headers
                     .iter()
                     .map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned()))
                     .collect::<Vec<_>>();
-                break (resp.code.unwrap_or(0), headers, n);
+                break (code, headers, n);
             }
             Ok(httparse::Status::Partial) => {}
             Err(e) => return Err(format!("reply is not HTTP: {e}")),
@@ -258,7 +271,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let mut body: Vec<u8> = buf[head_len..].to_vec();
     let header = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string());
-    let no_body = method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || (100..200).contains(&status);
+    let no_body = method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || status == 101;
     if no_body {
         return Ok(RawReply { status, headers, body: Vec::new() });
     }
@@ -286,44 +299,66 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(RawReply { status, headers, body })
 }
 
-/// Decodes a chunked body that may already have begun in `have`.
+/// The longest chunk-size line accepted (the size, extensions and the line break).
+const MAX_SIZE_LINE: usize = 256;
+
+/// Decodes a chunked body that may already have begun in `have`. Nothing a server says can
+/// make this hold more than `max_body` bytes of body plus a few buffers, or panic: sizes
+/// are read as 64-bit numbers and capped by what room is left before anything is read.
 async fn read_chunked<S: AsyncRead + Unpin>(s: &mut S, have: Vec<u8>, max_body: usize) -> Result<Vec<u8>, String> {
     let mut raw = have;
     let mut out = Vec::new();
-    let mut pos = 0;
     let mut chunk = [0u8; 8192];
+    async fn more<S: AsyncRead + Unpin>(s: &mut S, raw: &mut Vec<u8>, chunk: &mut [u8]) -> Result<(), String> {
+        let n = s.read(chunk).await.map_err(|e| format!("reply cut off: {e}"))?;
+        if n == 0 {
+            return Err("reply cut off".into());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        Ok(())
+    }
     loop {
-        // find the size line
+        // the size line is at the front of `raw`
         let line_end = loop {
-            if let Some(i) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
-                break pos + i;
+            if let Some(i) = raw.windows(2).position(|w| w == b"\r\n") {
+                break i;
             }
-            let n = s.read(&mut chunk).await.map_err(|e| format!("reply cut off: {e}"))?;
-            if n == 0 {
-                return Err("reply cut off".into());
+            if raw.len() > MAX_SIZE_LINE {
+                return Err("reply has a bad chunk size line".into());
             }
-            raw.extend_from_slice(&chunk[..n]);
+            more(s, &mut raw, &mut chunk).await?;
         };
-        let size_txt = String::from_utf8_lossy(&raw[pos..line_end]).to_string();
-        let size_txt = size_txt.split(';').next().unwrap_or("").trim().to_string();
-        let size = usize::from_str_radix(&size_txt, 16).map_err(|_| "reply has a bad chunk size".to_string())?;
-        pos = line_end + 2;
+        if line_end > MAX_SIZE_LINE {
+            return Err("reply has a bad chunk size line".into());
+        }
+        let line = String::from_utf8_lossy(&raw[..line_end]).into_owned();
+        let size_txt = line.split(';').next().unwrap_or("").trim();
+        let size = u64::from_str_radix(size_txt, 16)
+            .ok()
+            .filter(|_| !size_txt.is_empty() && size_txt.len() <= 16 && !size_txt.starts_with(['+', '-']))
+            .ok_or("reply has a bad chunk size")?;
+        raw.drain(..line_end + 2);
         if size == 0 {
             return Ok(out);
         }
-        while raw.len() < pos + size + 2 {
-            let n = s.read(&mut chunk).await.map_err(|e| format!("reply cut off: {e}"))?;
-            if n == 0 {
-                return Err("reply cut off".into());
-            }
-            raw.extend_from_slice(&chunk[..n]);
+        // only as much as there is room for is read; the rest is never asked for
+        let room = (max_body - out.len()) as u64;
+        let take = size.min(room) as usize;
+        while raw.len() < take {
+            more(s, &mut raw, &mut chunk).await?;
         }
-        let room = max_body.saturating_sub(out.len());
-        out.extend_from_slice(&raw[pos..pos + size.min(room)]);
-        if out.len() >= max_body {
+        out.extend_from_slice(&raw[..take]);
+        if take as u64 != size || out.len() >= max_body {
             return Ok(out);
         }
-        pos += size + 2;
+        raw.drain(..take);
+        while raw.len() < 2 {
+            more(s, &mut raw, &mut chunk).await?;
+        }
+        if &raw[..2] != b"\r\n" {
+            return Err("reply has a chunk that does not end with a line break".into());
+        }
+        raw.drain(..2);
     }
 }
 
@@ -439,5 +474,121 @@ mod tests {
         let req = Request { method: "GET".into(), url: url.clone(), headers: vec![], body: None };
         let e = send(&req, &split(&url).unwrap(), false, Duration::from_secs(5), 1 << 20, "t").await.unwrap_err();
         assert!(e.contains("cut off"), "{e}");
+    }
+
+    /// A server that sends `head` and then whatever `more` writes, ignoring the request.
+    async fn hostile<F, Fut>(head: &'static [u8], more: F) -> u16
+    where
+        F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.unwrap();
+            let mut got = vec![0u8; 4096];
+            let _ = c.read(&mut got).await;
+            let _ = c.write_all(head).await;
+            more(c).await;
+        });
+        port
+    }
+
+    async fn get(port: u16, cap: usize) -> Result<RawReply, String> {
+        let url = format!("http://127.0.0.1:{port}/");
+        let req = Request { method: "GET".into(), url: url.clone(), headers: vec![], body: None };
+        send(&req, &split(&url).unwrap(), false, Duration::from_secs(3), cap, "t").await
+    }
+
+    #[tokio::test]
+    async fn a_huge_chunk_size_is_an_error_not_a_crash() {
+        for size in ["ffffffffffffffff", "7fffffffffffffff", "10000000000000000", "-1", "zz"] {
+            let head: &'static [u8] = Box::leak(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nabc").into_bytes().into_boxed_slice());
+            let port = hostile(head, |_| async {}).await;
+            // either a cut-off error or a capped body, never a panic
+            let r = get(port, 4096).await;
+            if let Ok(r) = r {
+                assert!(r.body.len() <= 4096, "{size}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_chunk_is_not_buffered_past_the_cap() {
+        let port = hostile(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40000000\r\n", |mut c| async move {
+            let block = vec![b'a'; 65536];
+            for _ in 0..4096 {
+                if c.write_all(&block).await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+        let r = get(port, 4096).await.unwrap();
+        assert_eq!(r.body.len(), 4096);
+    }
+
+    #[tokio::test]
+    async fn an_endless_chunk_size_line_is_refused() {
+        let port = hostile(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", |mut c| async move {
+            let block = vec![b'a'; 65536];
+            while c.write_all(&block).await.is_ok() {}
+        })
+        .await;
+        let started = std::time::Instant::now();
+        let e = get(port, 4096).await.unwrap_err();
+        assert!(e.contains("chunk"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn interim_replies_are_skipped() {
+        let port = hostile(b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone", |_| async {}).await;
+        let r = get(port, 4096).await.unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (404, &b"gone"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_chunk_that_is_not_followed_by_crlf_is_an_error() {
+        let port = hostile(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n", |_| async {}).await;
+        assert!(get(port, 4096).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_tls_close_without_close_notify_cuts_a_close_delimited_body_but_not_a_complete_one() {
+        let ck = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let cert = ck.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        for (reply, ok) in [
+            (&b"HTTP/1.1 200 OK\r\n\r\npartial page"[..], false),
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull"[..], true),
+        ] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let acceptor = tokio_rustls::TlsAcceptor::from(cfg.clone());
+            tokio::spawn(async move {
+                let (c, _) = l.accept().await.unwrap();
+                let mut tls = acceptor.accept(c).await.unwrap();
+                let mut b = vec![0u8; 4096];
+                let _ = tls.read(&mut b).await;
+                tls.write_all(reply).await.unwrap();
+                tls.flush().await.unwrap();
+                // dropped here: the connection closes with no close_notify
+                drop(tls);
+            });
+            let url = format!("https://127.0.0.1:{port}/");
+            let req = Request { method: "GET".into(), url: url.clone(), headers: vec![], body: None };
+            let r = send(&req, &split(&url).unwrap(), true, Duration::from_secs(3), 4096, "t").await;
+            assert_eq!(r.is_ok(), ok, "{r:?}");
+        }
     }
 }
