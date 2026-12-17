@@ -73,6 +73,9 @@ Other things you can do:
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
 | `--crawl` | follow what found pages, scripts, source maps and API descriptions name (see below) |
+| `--params [FILE]` | after the scan, find which parameter names each page found reacts to (a file of names, or the built-in list) |
+| `--params-in get\|post` | put those names in the query string (default) or a form body |
+| `--params-chunk N`, `--params-max N` | names per request (default 25), and the most pages to look at (default 50) |
 | `--raw-path` | send words the URL parser would change (`../x`, `%2e%2e/x`, `a#b`, `a\b`) exactly as written; no proxy, no redirects for those requests |
 | `--options` | ask each hit which methods it allows, with one `OPTIONS` request |
 | `--brief` | print one short, ranked JSON report, made for programs and AI agents |
@@ -141,6 +144,19 @@ In a client that reads a JSON configuration:
 A client with an "add server" command takes the same command line: `fuzztally mcp --allow https://staging.example.com`.
 
 `--allow` can be repeated; scheme, host and port must match. `--wordlists DIR` lets the agent name lists in one folder, `--max-time` (default 10m) and `--rate` put a ceiling on every scan. The agent cannot set the `Host` header, follow redirects off the site, use a proxy or read other files. Text in the results comes from the scanned site, so an agent should treat it as data, not as instructions.
+
+## Finding parameters
+
+`--params` takes the pages the scan found (GET, status 200 to 399) and asks which parameter names each one reacts to. One name per request would be 560 requests per page with the built-in list; instead many names go in one request, each with its own marker value, and the reply is compared with how the page answers names it does not know.
+
+- A group is different if a marker value comes back in the page, or the page no longer looks like the baseline.
+- A different group is cut in half and each half asked again, down to single names. If neither half differs alone, every name is asked alone.
+- A name is reported only after it is asked again with a new value next to a random control name. It must differ again and the control must not.
+- Names the page itself shows (links, form fields) go first, and names already in the address are left out.
+- A page that echoes everything it is given, or changes on every request, is noticed and said so; then only what can still be told is reported.
+- Every name ends as found, not found, unstable, unanswered with the reason, or not tried. A request that fails is cut into smaller ones, not dropped. If any are left over the exit code is 2.
+
+Found names are listed under the hits, and are in `-o` JSON as `found_params` and in the CSV and `--brief` output. `--params-in post` sends them in a form-encoded body instead. A name that only matters together with another one cannot be told apart and is not reported (a note says so). Only use it on pages you may test.
 
 ## How it decides
 

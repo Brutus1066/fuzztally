@@ -1,0 +1,805 @@
+//! Parameter discovery on found endpoints (`--params`).
+//!
+//! Asking for one name per request is slow: 500 names are 500 requests per page. Here many
+//! names go in one request, each with its own marker value, and the reply is compared with
+//! what the page looks like for names it does not know:
+//!
+//! 1. **Baseline.** The page is asked for with no extra names, with groups of random names
+//!    and with single random names. What those replies look like is learned like the
+//!    not-found pages of a scan. A page that echoes every name back is noticed, and then
+//!    only changes of the page count.
+//! 2. **Groups.** Each group of names is one request. A group is *different* if a marker
+//!    value comes back in the reply (unless the page echoes everything), or if the reply
+//!    does not look like the baseline.
+//! 3. **Narrowing.** A different group is cut in half and each half is asked again, down to
+//!    single names. If neither half differs on its own, every name of the group is asked
+//!    alone.
+//! 4. **Confirming.** A single name is asked once more with a new marker value, next to a
+//!    random name as a control. It is reported only if it differs again and the control
+//!    does not.
+//!
+//! Every name ends in exactly one place: found, not found, unstable (it differed once and
+//! not when confirmed), unanswered (with the reason) or not tried (sending stopped first).
+//! Requests that fail are retried by the sender, and a group that cannot be answered is cut
+//! up rather than dropped, so a failure never hides a name.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+
+use futures_util::StreamExt;
+use futures_util::stream;
+
+use crate::cluster::Clusters;
+use crate::fingerprint::{Fingerprint, Response};
+use crate::request::Request;
+
+/// Names tried when no wordlist is given.
+pub const BUILT_IN: &str = include_str!("params.txt");
+
+/// What discovery sends through. The real one is [`crate::engine::Prober`].
+pub trait Sender: Sync {
+    fn send(&self, req: &Request) -> impl Future<Output = Result<Response, String>> + Send;
+    /// Why sending has stopped, if it has.
+    fn stopped(&self) -> Option<String>;
+}
+
+impl Sender for crate::engine::Prober {
+    fn send(&self, req: &Request) -> impl Future<Output = Result<Response, String>> + Send {
+        crate::engine::Prober::send(self, req)
+    }
+    fn stopped(&self) -> Option<String> {
+        crate::engine::Prober::stopped(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Where {
+    /// In the query string.
+    Get,
+    /// In a form-encoded body.
+    Post,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub place: Where,
+    /// Names per request.
+    pub chunk: usize,
+    /// Groups asked at the same time.
+    pub concurrency: usize,
+    /// Headers sent with every request (cookies, authorisation).
+    pub headers: Vec<(String, String)>,
+}
+
+/// A name the page reacts to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    /// What gave it away: `reflected`, or what changed in the page.
+    pub how: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub url: String,
+    pub found: Vec<Found>,
+    pub not_found: usize,
+    /// Differed once, not when confirmed: never reported as found.
+    pub unstable: Vec<String>,
+    pub unanswered: Vec<(String, String)>,
+    pub not_tried: usize,
+    pub tried: usize,
+    /// Things worth saying about this page.
+    pub notes: Vec<String>,
+}
+
+/// Names from a list: one per line, `#` lines and blanks skipped, repeats removed, and
+/// anything already in `skip` left out.
+pub fn names_from(text: &str, extra: &[String], skip: &BTreeSet<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    extra
+        .iter()
+        .map(String::as_str)
+        .chain(text.lines())
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.starts_with('#') && !n.contains(['\r', '\n', '\t', ' ']))
+        .filter(|n| !skip.contains(*n))
+        .filter(|n| seen.insert(n.to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names a URL already carries in its query.
+pub fn query_names(url: &str) -> BTreeSet<String> {
+    let q = url.split('#').next().unwrap_or("").split_once('?').map_or("", |(_, q)| q);
+    q.split('&').filter_map(|kv| kv.split('=').next()).filter(|n| !n.is_empty()).map(str::to_string).collect()
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A marker value that is unlikely to be on the page already.
+fn marker() -> String {
+    format!("fz{:06x}", fastrand::u32(0x100000..0xFFFFFF))
+}
+
+fn random_name() -> String {
+    let len = fastrand::usize(6..=12);
+    (0..len).map(|_| (b'a' + fastrand::u8(..26)) as char).collect()
+}
+
+/// The page, asked for with `pairs` added.
+fn build(base: &str, cfg: &Config, pairs: &[(String, String)]) -> Request {
+    let form = pairs.iter().map(|(n, v)| format!("{}={}", encode(n), encode(v))).collect::<Vec<_>>().join("&");
+    let url = base.split('#').next().unwrap_or(base);
+    let mut headers = cfg.headers.clone();
+    match cfg.place {
+        Where::Get => {
+            let url = if form.is_empty() {
+                url.to_string()
+            } else {
+                format!("{url}{}{form}", if url.contains('?') { '&' } else { '?' })
+            };
+            Request { method: "GET".into(), url, headers, body: None }
+        }
+        Where::Post => {
+            if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+                headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
+            }
+            Request { method: "POST".into(), url: url.to_string(), headers, body: Some(form) }
+        }
+    }
+}
+
+/// What to cut out of a reply before comparing it. The marker values are always cut: they
+/// are made up and only ever come from us. The names are cut only on a page that shows
+/// names back, because a name such as `body` or `title` is also ordinary page text.
+fn strip_words(pairs: &[(String, String)], names_too: bool) -> Vec<&str> {
+    pairs.iter().flat_map(|(n, v)| if names_too { vec![n.as_str(), v.as_str()] } else { vec![v.as_str()] }).collect()
+}
+
+/// What a group of names did to the page.
+#[derive(Debug, Default, Clone)]
+struct Verdict {
+    /// Positions (in the group) whose marker value came back.
+    reflected: Vec<usize>,
+    /// How the page changed, if it did.
+    changed: Option<String>,
+}
+
+impl Verdict {
+    fn differs(&self) -> bool {
+        !self.reflected.is_empty() || self.changed.is_some()
+    }
+}
+
+/// What the page looks like for names it does not know.
+struct Baseline {
+    clusters: Clusters,
+    /// Every baseline reply was identical, so any change at all counts.
+    exact: Option<Fingerprint>,
+    /// The page shows names or values it was given, whatever they are.
+    echoes: bool,
+    /// The baseline replies were too unlike each other to compare structure.
+    unreliable: bool,
+}
+
+impl Baseline {
+    /// How `fp` differs from the baseline, or `None` if it looks like it.
+    fn change(&self, fp: &Fingerprint) -> Option<String> {
+        if self.unreliable {
+            return None;
+        }
+        let same = match &self.exact {
+            Some(e) => e == fp,
+            None => self.clusters.find(fp).is_some(),
+        };
+        if same {
+            return None;
+        }
+        let base = self.clusters.list.first();
+        Some(match base {
+            Some(c) if c.status != fp.status => format!("status {} -> {}", c.status, fp.status),
+            Some(c) if c.redirect != fp.redirect => format!("redirect -> {}", fp.redirect.as_deref().unwrap_or("none")),
+            Some(c) if fp.len < c.len.0 || fp.len > c.len.1 => {
+                format!("size {} -> {}", c.len.0, fp.len)
+            }
+            _ => "page content changed".to_string(),
+        })
+    }
+}
+
+async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<Baseline, String> {
+    let mut asks: Vec<Vec<(String, String)>> = vec![vec![]];
+    for _ in 0..3 {
+        asks.push((0..cfg.chunk.min(30)).map(|_| (random_name(), marker())).collect());
+    }
+    for _ in 0..2 {
+        asks.push(vec![(random_name(), marker())]);
+    }
+    let mut replies: Vec<(Vec<(String, String)>, Response)> = Vec::new();
+    let mut last = String::new();
+    for pairs in &asks {
+        match s.send(&build(base, cfg, pairs)).await {
+            Ok(r) => replies.push((pairs.clone(), r)),
+            Err(e) => last = e,
+        }
+    }
+    if replies.len() < 3 {
+        return Err(if last.is_empty() { "the page gave no usable answers".into() } else { last });
+    }
+    // a page that shows random names or values back shows everything
+    let echoes = replies
+        .iter()
+        .any(|(pairs, r)| pairs.iter().any(|(n, v)| r.body.contains(v.as_str()) || r.body.contains(n.as_str())));
+    let mut clusters = Clusters::default();
+    let mut fps = Vec::new();
+    for (pairs, r) in &replies {
+        let fp = Fingerprint::of(r, &strip_words(pairs, echoes));
+        clusters.learn(&fp, "baseline", true);
+        fps.push(fp);
+    }
+    let first = fps[0].clone();
+    let exact = fps.iter().all(|f| *f == first).then_some(first);
+    let unreliable = exact.is_none() && clusters.list.len() > 2;
+    Ok(Baseline { clusters, exact, echoes, unreliable })
+}
+
+/// Asks with `names` (each with a fresh marker value) and says what happened.
+async fn probe<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: &[&str]) -> Result<Verdict, String> {
+    let pairs: Vec<(String, String)> = names.iter().map(|n| (n.to_string(), marker())).collect();
+    let r = s.send(&build(base, cfg, &pairs)).await?;
+    let mut v = Verdict::default();
+    if !b.echoes {
+        v.reflected = pairs.iter().enumerate().filter(|(_, (_, val))| r.body.contains(val.as_str())).map(|(i, _)| i).collect();
+    }
+    v.changed = b.change(&Fingerprint::of(&r, &strip_words(&pairs, b.echoes)));
+    Ok(v)
+}
+
+/// What one group came to.
+#[derive(Debug, Default)]
+struct Outcome {
+    clean: Vec<String>,
+    found: Vec<(String, String)>,
+    unstable: Vec<String>,
+    unanswered: Vec<(String, String)>,
+    note: Vec<String>,
+}
+
+/// Asks about `names`; if the request cannot be answered, cuts the group up until it can,
+/// so only the names that really cannot be asked are left unanswered. Returns, per call, a
+/// merged verdict as (positions reflected, changed) over the names.
+async fn robust<S: Sender>(
+    s: &S,
+    base: &str,
+    cfg: &Config,
+    b: &Baseline,
+    names: &[&str],
+    out: &mut Outcome,
+) -> (Vec<usize>, Option<String>) {
+    let mut stack: Vec<(usize, Vec<&str>)> = vec![(0, names.to_vec())];
+    let mut reflected = Vec::new();
+    let mut changed = None;
+    while let Some((offset, group)) = stack.pop() {
+        if group.is_empty() {
+            continue;
+        }
+        match probe(s, base, cfg, b, &group).await {
+            Ok(v) => {
+                reflected.extend(v.reflected.iter().map(|i| offset + i));
+                if changed.is_none() {
+                    changed = v.changed;
+                }
+            }
+            Err(_) if group.len() > 1 && s.stopped().is_none() => {
+                let mid = group.len() / 2;
+                stack.push((offset + mid, group[mid..].to_vec()));
+                stack.push((offset, group[..mid].to_vec()));
+            }
+            Err(e) => {
+                for n in group {
+                    out.unanswered.push((n.to_string(), e.clone()));
+                }
+            }
+        }
+    }
+    (reflected, changed)
+}
+
+/// One name asked alone, twice with different markers and next to a random control.
+async fn confirm<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name: &str, first: &str, out: &mut Outcome) {
+    let control = random_name();
+    let (named, ctrl) = (probe(s, base, cfg, b, &[name]).await, probe(s, base, cfg, b, &[&control]).await);
+    match (named, ctrl) {
+        (Ok(n), Ok(c)) if n.differs() && !c.differs() => {
+            let how = if !n.reflected.is_empty() { "reflected".to_string() } else { n.changed.unwrap_or_else(|| first.to_string()) };
+            out.found.push((name.to_string(), how));
+        }
+        (Ok(n), Ok(c)) if n.differs() && c.differs() => {
+            out.note.push(format!("'{name}' and a random name both changed the page; it reacts to any extra name, not to this one"));
+            out.clean.push(name.to_string());
+        }
+        (Ok(_), Ok(_)) => out.unstable.push(name.to_string()),
+        (Err(e), _) | (_, Err(e)) => out.unanswered.push((name.to_string(), e)),
+    }
+}
+
+/// Everything for one group of names.
+async fn group<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: Vec<String>) -> Outcome {
+    let mut out = Outcome::default();
+    if s.stopped().is_some() {
+        return out;
+    }
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (reflected, changed) = robust(s, base, cfg, b, &all, &mut out).await;
+    let unanswered: BTreeSet<String> = out.unanswered.iter().map(|(n, _)| n.clone()).collect();
+    let mut candidates: Vec<(String, String)> = reflected.iter().map(|&i| (all[i].to_string(), "reflected".to_string())).collect();
+    let reflected_names: BTreeSet<&str> = reflected.iter().map(|&i| all[i]).collect();
+    let rest: Vec<&str> = all.iter().copied().filter(|n| !reflected_names.contains(n) && !unanswered.contains(*n)).collect();
+    // A name that is shown back changes the page by itself being shown. Ask again without
+    // the names already found, or the names next to them would be blamed for it.
+    let (rest, changed) = if !reflected.is_empty() && changed.is_some() && !rest.is_empty() {
+        let (again, ch) = robust(s, base, cfg, b, &rest, &mut out).await;
+        for &i in &again {
+            candidates.push((rest[i].to_string(), "reflected".to_string()));
+        }
+        let skip: BTreeSet<&str> = again.iter().map(|&i| rest[i]).collect();
+        (rest.iter().copied().filter(|n| !skip.contains(n)).collect::<Vec<&str>>(), ch)
+    } else {
+        (rest, changed)
+    };
+    if changed.is_none() {
+        out.clean.extend(rest.iter().map(|n| n.to_string()));
+    } else {
+        // cut the changed group in halves until single names are left
+        let mut level: Vec<Vec<&str>> = vec![rest.clone()];
+        let reason = changed.clone().unwrap_or_default();
+        let mut guard = 0;
+        while !level.is_empty() {
+            guard += 1;
+            if guard > 64 || s.stopped().is_some() {
+                break;
+            }
+            let mut next: Vec<Vec<&str>> = Vec::new();
+            for g in level {
+                if g.len() <= 1 {
+                    if let Some(n) = g.first() {
+                        candidates.push((n.to_string(), reason.clone()));
+                    }
+                    continue;
+                }
+                let mid = g.len() / 2;
+                let (a, z) = (&g[..mid], &g[mid..]);
+                let (ra, ca) = robust(s, base, cfg, b, a, &mut out).await;
+                let (rz, cz) = robust(s, base, cfg, b, z, &mut out).await;
+                let mut explained = false;
+                let mut cleared: Vec<&str> = Vec::new();
+                for (half, refl, ch) in [(a, ra, ca), (z, rz, cz)] {
+                    for &i in &refl {
+                        candidates.push((half[i].to_string(), "reflected".to_string()));
+                    }
+                    let skip: BTreeSet<&str> = refl.iter().map(|&i| half[i]).collect();
+                    let kept: Vec<&str> = half.iter().copied().filter(|n| !skip.contains(n)).collect();
+                    if ch.is_some() {
+                        explained = true;
+                        next.push(kept);
+                    } else {
+                        cleared.extend(kept);
+                    }
+                }
+                if explained {
+                    out.clean.extend(cleared.iter().map(|n| n.to_string()));
+                } else {
+                    // the group differed but neither half does: it takes several names
+                    // together. Ask each one alone.
+                    out.note.push(format!("{} names changed the page only together; each was asked alone", g.len()));
+                    for n in &g {
+                        let (r1, c1) = robust(s, base, cfg, b, &[n], &mut out).await;
+                        if !r1.is_empty() {
+                            candidates.push((n.to_string(), "reflected".to_string()));
+                        } else if let Some(c) = c1 {
+                            candidates.push((n.to_string(), c));
+                        } else {
+                            out.clean.push(n.to_string());
+                        }
+                    }
+                }
+            }
+            level = next;
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (name, how) in candidates {
+        if seen.insert(name.clone()) {
+            confirm(s, base, cfg, b, &name, &how, &mut out).await;
+        }
+    }
+    out
+}
+
+/// Finds which of `names` the page at `base` reacts to.
+pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config) -> Discovery {
+    let mut d = Discovery { url: base.to_string(), tried: names.len(), ..Discovery::default() };
+    let b = match learn(s, base, cfg).await {
+        Ok(b) => b,
+        Err(e) => {
+            d.not_tried = names.len();
+            d.notes.push(format!("not checked: could not learn how the page answers ({e})"));
+            return d;
+        }
+    };
+    if b.echoes {
+        d.notes.push("the page shows back the names or values it is given, so only changes of the page count here".into());
+    }
+    if b.unreliable {
+        d.notes.push("the page differs from one request to the next, so only names it shows back can be found".into());
+    }
+    let chunk = cfg.chunk.max(1);
+    let groups: Vec<Vec<String>> = names.chunks(chunk).map(<[String]>::to_vec).collect();
+    let b = &b;
+    let outcomes: Vec<(Vec<String>, Outcome)> = stream::iter(groups)
+        .map(|g| async move {
+            let o = group(s, base, cfg, b, g.clone()).await;
+            (g, o)
+        })
+        .buffer_unordered(cfg.concurrency.max(1))
+        .collect()
+        .await;
+    // Each name gets one final state; where evidence overlaps, the stronger one wins:
+    // found, then unstable, then unanswered, then not found.
+    let mut state: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
+    let mut hows: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut reasons: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut set = |name: &str, rank: u8| {
+        let e = state.entry(name.to_string()).or_insert(0);
+        *e = (*e).max(rank);
+    };
+    for (_, o) in outcomes {
+        o.clean.iter().for_each(|n| set(n, 1));
+        o.unanswered.iter().for_each(|(n, why)| {
+            set(n, 2);
+            reasons.entry(n.clone()).or_insert_with(|| why.clone());
+        });
+        o.unstable.iter().for_each(|n| set(n, 3));
+        o.found.iter().for_each(|(n, how)| {
+            set(n, 4);
+            hows.entry(n.clone()).or_insert_with(|| how.clone());
+        });
+        for n in o.note {
+            if !d.notes.contains(&n) {
+                d.notes.push(n);
+            }
+        }
+    }
+    for n in names {
+        match state.get(n).copied() {
+            Some(4) => d.found.push(Found { name: n.clone(), how: hows.remove(n).unwrap_or_default() }),
+            Some(3) => d.unstable.push(n.clone()),
+            Some(2) => d.unanswered.push((n.clone(), reasons.remove(n).unwrap_or_default())),
+            Some(_) => d.not_found += 1,
+            None => d.not_tried += 1,
+        }
+    }
+    d.found.sort_by(|a, b| a.name.cmp(&b.name));
+    d
+}
+
+/// A page to look at, and the names to try on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub url: String,
+    pub names: Vec<String>,
+}
+
+/// The pages worth looking at: hits fetched with GET that answered 200 to 399, once per
+/// address (the query string is not part of it). Each gets the names the page itself
+/// shows (links, forms) first, then `list`, without the names its address already has.
+/// Returns the pages, and how many more there were than `max`.
+pub fn endpoints(records: &[crate::output::Record], list: &str, max: usize) -> (Vec<Endpoint>, usize) {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut over = 0;
+    for r in records {
+        if r.method != "GET" || !(200..400).contains(&r.status) {
+            continue;
+        }
+        let base = r.url.split(['?', '#']).next().unwrap_or(&r.url).to_string();
+        if !seen.insert(base.clone()) {
+            continue;
+        }
+        if out.len() >= max {
+            over += 1;
+            continue;
+        }
+        let mut own: Vec<String> = r.params.clone();
+        own.extend(r.forms.iter().flat_map(|f| f.inputs.iter().cloned()));
+        let skip = query_names(&r.url);
+        out.push(Endpoint { url: base, names: names_from(list, &own, &skip) });
+    }
+    (out, over)
+}
+
+/// What a `--params` run came to.
+#[derive(Debug, Default)]
+pub struct Summary {
+    pub pages: Vec<Discovery>,
+    pub requests: u64,
+    pub stopped: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// Looks at every endpoint in turn; `on_page` is called as each is finished.
+pub fn discover_blocking(
+    opts: crate::engine::Options,
+    endpoints: Vec<Endpoint>,
+    cfg: &Config,
+    on_page: &mut dyn FnMut(&Discovery),
+) -> Result<Summary, String> {
+    crate::engine::runtime()?.block_on(async {
+        let prober = crate::engine::Prober::new(opts).await?;
+        let mut sum = Summary::default();
+        for e in endpoints {
+            let d = if let Some(why) = prober.stopped() {
+                sum.stopped.get_or_insert(why);
+                Discovery { url: e.url.clone(), tried: e.names.len(), not_tried: e.names.len(), ..Discovery::default() }
+            } else {
+                discover(&prober, &e.url, &e.names, cfg).await
+            };
+            on_page(&d);
+            sum.pages.push(d);
+        }
+        sum.stopped = sum.stopped.or_else(|| prober.stopped());
+        sum.requests = prober.requests();
+        sum.notes = prober.warnings();
+        Ok(sum)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    enum Reaction {
+        /// The marker value is printed in the page.
+        Reflect,
+        /// The page answers with this status.
+        Status(u16),
+        /// The page gets longer.
+        Longer,
+    }
+
+    /// A page that knows some names and ignores the rest.
+    struct Page {
+        known: HashMap<&'static str, Reaction>,
+        /// Fail any request that carries more than this many names.
+        max_names: usize,
+        /// The page prints the query back.
+        echo: bool,
+        /// Names that only matter together.
+        pair: Option<(&'static str, &'static str)>,
+        /// The page carries a different number each time.
+        noisy: bool,
+        sent: Mutex<usize>,
+        calls: Mutex<Vec<usize>>,
+    }
+
+    impl Page {
+        fn new(known: &[(&'static str, Reaction)]) -> Page {
+            Page {
+                known: known.iter().cloned().collect(),
+                max_names: usize::MAX,
+                echo: false,
+                pair: None,
+                noisy: false,
+                sent: Mutex::new(0),
+                calls: Mutex::new(vec![]),
+            }
+        }
+    }
+
+    fn pairs_of(req: &Request) -> Vec<(String, String)> {
+        let q = match &req.body {
+            Some(b) => b.clone(),
+            None => req.url.split_once('?').map_or(String::new(), |(_, q)| q.to_string()),
+        };
+        q.split('&').filter(|s| !s.is_empty()).filter_map(|kv| kv.split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    impl Sender for Page {
+        fn send(&self, req: &Request) -> impl Future<Output = Result<Response, String>> + Send {
+            let pairs = pairs_of(req);
+            *self.sent.lock().unwrap() += 1;
+            self.calls.lock().unwrap().push(pairs.len());
+            let mut status = 200;
+            let mut body = String::from("<html><title>Shop</title><body>Welcome to the shop. Nothing to see. ");
+            body.push_str(&"filler text for the page ".repeat(40));
+            let mut failed = pairs.len() > self.max_names;
+            if self.noisy {
+                body.push_str(&format!(" visitors {}", fastrand::u32(..)));
+            }
+            if self.echo {
+                body.push_str(&format!(" you sent: {}", pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(",")));
+            }
+            for (n, v) in &pairs {
+                match self.known.get(n.as_str()) {
+                    Some(Reaction::Reflect) => body.push_str(&format!(" value is {v} "), ),
+                    Some(Reaction::Status(c)) => status = *c,
+                    Some(Reaction::Longer) => body.push_str(&" extra debugging output about the system ".repeat(30)),
+                    None => {}
+                }
+            }
+            if let Some((a, b)) = self.pair
+                && pairs.iter().any(|(n, _)| n == a)
+                && pairs.iter().any(|(n, _)| n == b)
+            {
+                status = 418;
+            }
+            if failed && pairs.is_empty() {
+                failed = false;
+            }
+            let r = if failed {
+                Err("request too long".to_string())
+            } else {
+                Ok(Response {
+                    status,
+                    content_type: "text/html".into(),
+                    location: None,
+                    raw_len: body.len(),
+                    body,
+                    elapsed_ms: 1,
+                    meta: Default::default(),
+                })
+            };
+            std::future::ready(r)
+        }
+        fn stopped(&self) -> Option<String> {
+            None
+        }
+    }
+
+    fn cfg() -> Config {
+        Config { place: Where::Get, chunk: 25, concurrency: 4, headers: vec![] }
+    }
+
+    fn list(n: usize, real: &[&str]) -> Vec<String> {
+        let mut v: Vec<String> = (0..n).map(|i| format!("name{i}")).collect();
+        for (i, r) in real.iter().enumerate() {
+            v[(i * 37 + 5) % n] = r.to_string();
+        }
+        v
+    }
+
+    fn found(d: &Discovery) -> Vec<(&str, &str)> {
+        d.found.iter().map(|f| (f.name.as_str(), f.how.as_str())).collect()
+    }
+
+    #[tokio::test]
+    async fn finds_each_kind_of_reaction_and_nothing_else() {
+        let page = Page::new(&[("q", Reaction::Reflect), ("debug", Reaction::Status(500)), ("verbose", Reaction::Longer)]);
+        let names = list(300, &["q", "debug", "verbose"]);
+        let d = discover(&page, "http://h.test/search", &names, &cfg()).await;
+        let f = found(&d);
+        assert_eq!(f.len(), 3, "{f:?}");
+        assert!(f.contains(&("q", "reflected")));
+        assert!(f.contains(&("debug", "status 200 -> 500")), "{f:?}");
+        assert!(f.iter().any(|(n, how)| *n == "verbose" && how.starts_with("size")), "{f:?}");
+        // every name accounted for
+        assert_eq!(d.found.len() + d.not_found + d.unstable.len() + d.unanswered.len() + d.not_tried, 300);
+        assert_eq!((d.not_found, d.unstable.len(), d.unanswered.len(), d.not_tried), (297, 0, 0, 0));
+        // far fewer requests than one per name
+        assert!(*page.sent.lock().unwrap() < 120, "{}", page.sent.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn names_that_are_ordinary_page_text_are_not_hits() {
+        // "shop", "page", "text" and "title" are words on the page and in its markup
+        let page = Page::new(&[("q", Reaction::Reflect)]);
+        let mut names: Vec<String> = ["shop", "page", "text", "title", "html", "body", "welcome"].map(String::from).to_vec();
+        names.extend(list(40, &["q"]));
+        let d = discover(&page, "http://h.test/", &names, &cfg()).await;
+        assert_eq!(found(&d), vec![("q", "reflected")], "{d:?}");
+        assert!(d.unstable.is_empty(), "{:?}", d.unstable);
+    }
+
+    #[tokio::test]
+    async fn a_name_next_to_a_reflected_one_is_not_blamed_for_its_effect() {
+        let page = Page::new(&[("q", Reaction::Reflect)]);
+        let d = discover(&page, "http://h.test/", &["q".to_string(), "other".to_string()], &cfg()).await;
+        assert_eq!(found(&d), vec![("q", "reflected")], "{d:?}");
+        assert_eq!((d.not_found, d.unstable.len()), (1, 0), "{d:?}");
+    }
+
+    #[tokio::test]
+    async fn a_page_with_no_parameters_gives_no_hits() {
+        let page = Page::new(&[]);
+        let d = discover(&page, "http://h.test/", &list(200, &[]), &cfg()).await;
+        assert!(d.found.is_empty());
+        assert_eq!(d.not_found, 200);
+        // baseline (6) + one request per group of 25
+        assert_eq!(*page.sent.lock().unwrap(), 6 + 8);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_echoes_everything_does_not_make_every_name_a_hit() {
+        let mut page = Page::new(&[("debug", Reaction::Status(500))]);
+        page.echo = true;
+        let d = discover(&page, "http://h.test/", &list(100, &["debug"]), &cfg()).await;
+        assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
+        assert!(d.notes.iter().any(|n| n.contains("shows back")), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn names_that_matter_only_together_are_not_lost() {
+        let mut page = Page::new(&[]);
+        page.pair = Some(("name3", "name9"));
+        let d = discover(&page, "http://h.test/", &list(25, &[]), &cfg()).await;
+        // each alone does nothing, so neither can be reported, but the page is not blamed on others
+        assert!(d.found.is_empty(), "{d:?}");
+        assert_eq!(d.not_found, 25);
+        assert!(d.notes.iter().any(|n| n.contains("only together")), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn requests_that_fail_are_cut_up_not_dropped() {
+        let mut page = Page::new(&[("debug", Reaction::Status(500))]);
+        page.max_names = 7;
+        let mut c = cfg();
+        c.chunk = 20;
+        let d = discover(&page, "http://h.test/", &list(60, &["debug"]), &c).await;
+        assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
+        assert_eq!(d.found.len() + d.not_found + d.unstable.len() + d.unanswered.len() + d.not_tried, 60);
+        assert!(d.unanswered.is_empty(), "{:?}", d.unanswered);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_can_never_be_asked_is_listed_with_the_reason() {
+        let mut page = Page::new(&[]);
+        page.max_names = 0;
+        let d = discover(&page, "http://h.test/", &list(10, &[]), &cfg()).await;
+        // with room for no names at all, the baseline cannot be learned
+        assert_eq!(d.not_tried, 10);
+        assert!(d.notes[0].contains("not checked"), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn a_noisy_page_is_handled_without_false_hits() {
+        let mut page = Page::new(&[("q", Reaction::Reflect)]);
+        page.noisy = true;
+        let d = discover(&page, "http://h.test/", &list(100, &["q"]), &cfg()).await;
+        assert_eq!(found(&d), vec![("q", "reflected")], "{d:?}");
+    }
+
+    #[test]
+    fn building_requests() {
+        let c = cfg();
+        let pairs = vec![("a b".to_string(), "x&y".to_string()), ("id".to_string(), "1".to_string())];
+        assert_eq!(build("http://h/p", &c, &pairs).url, "http://h/p?a%20b=x%26y&id=1");
+        assert_eq!(build("http://h/p?z=1#top", &c, &pairs).url, "http://h/p?z=1&a%20b=x%26y&id=1");
+        assert_eq!(build("http://h/p", &c, &[]).url, "http://h/p");
+        let post = build("http://h/p", &Config { place: Where::Post, ..c }, &pairs);
+        assert_eq!((post.method.as_str(), post.body.as_deref()), ("POST", Some("a%20b=x%26y&id=1")));
+        assert!(post.headers.iter().any(|(k, v)| k == "Content-Type" && v.contains("x-www-form-urlencoded")));
+    }
+
+    #[test]
+    fn name_lists() {
+        let skip: BTreeSet<String> = ["id".to_string()].into();
+        let got = names_from("# comment\nq\n\nid\nq\n  page \nbad name\n", &["extra".into(), "q".into()], &skip);
+        assert_eq!(got, vec!["extra", "q", "page"]);
+        assert_eq!(query_names("http://h/p?a=1&b&=3&c=2#f"), ["a", "b", "c"].map(String::from).into());
+        assert!(names_from(BUILT_IN, &[], &BTreeSet::new()).len() > 400);
+    }
+}

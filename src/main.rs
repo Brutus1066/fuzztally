@@ -154,6 +154,39 @@ fn record(r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit, kind: J
         redirect: h.redirect.clone(),
         confirmed: h.confirmed,
         time_ms: h.time_ms,
+        found_params: Vec::new(),
+    }
+}
+
+/// One page's discovered parameters, as lines under the hits (standard error when
+/// standard output is for machines).
+fn print_params(d: &fuzztally::params::Discovery, out: Out) {
+    let mut text = String::new();
+    if d.found.is_empty() && d.unstable.is_empty() && d.unanswered.is_empty() && d.not_tried == 0 && d.notes.is_empty() {
+        text.push_str(&format!("params {}: none of {} names change the page\n", d.url, thousands(d.tried as u64)));
+    } else {
+        text.push_str(&format!("params {}: {} found of {} names\n", d.url, d.found.len(), thousands(d.tried as u64)));
+        for f in &d.found {
+            text.push_str(&format!("  {:<24} {}\n", f.name, f.how));
+        }
+        if !d.unstable.is_empty() {
+            text.push_str(&format!("  unstable (differed once, not when asked again): {}\n", d.unstable.join(", ")));
+        }
+        if !d.unanswered.is_empty() {
+            let shown: Vec<String> = d.unanswered.iter().take(10).map(|(n, why)| format!("{n} ({why})")).collect();
+            text.push_str(&format!("  unanswered: {}{}\n", shown.join(", "), if d.unanswered.len() > 10 { ", ..." } else { "" }));
+        }
+        if d.not_tried > 0 {
+            text.push_str(&format!("  not tried: {}\n", d.not_tried));
+        }
+        for n in &d.notes {
+            text.push_str(&format!("  note: {n}\n"));
+        }
+    }
+    if out == Out::Table {
+        print!("{text}");
+    } else {
+        eprint!("{text}");
     }
 }
 
@@ -387,6 +420,17 @@ fn main() -> ExitCode {
     };
     // scripts and source maps are large, and --crawl reads them
     let opts = if args.crawl { Options { max_body: 4 << 20, ..opts } } else { opts };
+    let params_list: Option<String> = match args.params.as_deref() {
+        None => None,
+        Some("") => Some(fuzztally::params::BUILT_IN.to_string()),
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(t) => Some(t),
+            Err(e) => return fail(format!("--params: could not read {path}: {e}")),
+        },
+    };
+    if args.params_chunk == 0 {
+        return fail("--params-chunk must be at least 1");
+    }
     if args.raw_path && args.proxy.is_some() {
         return fail("--raw-path cannot be used with --proxy: the words it sends as written do not go through a proxy");
     }
@@ -613,6 +657,60 @@ fn main() -> ExitCode {
     }
 
     let mut code = ExitCode::SUCCESS;
+
+    if let Some(list) = &params_list {
+        let (pages, over) = fuzztally::params::endpoints(&records, list, args.params_max);
+        if pages.is_empty() {
+            eprintln!("params: no page was found that can be asked for parameters (GET, status 200 to 399)");
+        } else {
+            if over > 0 {
+                eprintln!("note: --params looks at {} of the pages; {over} more were left out (--params-max)", pages.len());
+            }
+            let cfg = fuzztally::params::Config {
+                place: args.params_in,
+                chunk: args.params_chunk,
+                concurrency: args.threads.clamp(1, 16),
+                headers: plan.template.headers.clone(),
+            };
+            let mut shown = |d: &fuzztally::params::Discovery| print_params(d, out);
+            match fuzztally::params::discover_blocking(opts.clone(), pages, &cfg, &mut shown) {
+                Ok(sum) => {
+                    let (mut found, mut asked, mut left) = (0, 0, 0);
+                    for d in &sum.pages {
+                        found += d.found.len();
+                        asked += d.tried;
+                        left += d.unanswered.len() + d.not_tried + d.unstable.len();
+                        if let Some(rec) = records.iter_mut().find(|r| r.method == "GET" && r.url.split(['?', '#']).next() == Some(d.url.as_str())) {
+                            rec.found_params = d.found.iter().map(|f| (f.name.clone(), f.how.clone())).collect();
+                        }
+                    }
+                    let line = format!(
+                        "params: {} pages, {} names asked: {} found, {} not answered or not confirmed  ({} requests)",
+                        sum.pages.len(),
+                        thousands(asked as u64),
+                        found,
+                        left,
+                        thousands(sum.requests)
+                    );
+                    if out == Out::Table {
+                        println!("{line}");
+                    } else {
+                        eprintln!("{line}");
+                    }
+                    for n in &sum.notes {
+                        eprintln!("note: {n}");
+                    }
+                    if let Some(why) = &sum.stopped {
+                        eprintln!("stopped: {why}");
+                    }
+                    if left > 0 {
+                        code = ExitCode::from(2);
+                    }
+                }
+                Err(e) => eprintln!("params: {e}"),
+            }
+        }
+    }
 
     if let Some(rp) = &args.replay_proxy {
         let hits: Vec<_> = run.folders.iter().flat_map(|f| f.shown_hits().map(|(r, _)| r.request.clone())).collect();

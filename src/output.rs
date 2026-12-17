@@ -46,6 +46,8 @@ pub struct Record {
     pub api: Vec<Endpoint>,
     /// `wordlist`, `crawl` or `old-copy`.
     pub found_by: &'static str,
+    /// Parameter names the page reacts to, with what gave them away (`--params`).
+    pub found_params: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,6 +99,7 @@ fn record_json(r: &Record) -> serde_json::Value {
         "allow": r.allow,
         "api": r.api.iter().map(|e| json!({ "method": e.method, "path": e.path, "params": e.params })).collect::<Vec<_>>(),
         "found_by": r.found_by,
+        "found_params": r.found_params.iter().map(|(n, how)| json!({ "name": n, "how": how })).collect::<Vec<_>>(),
     })
 }
 
@@ -153,7 +156,7 @@ fn csv_cell(cell: &str) -> String {
 }
 
 fn csv(records: &[Record]) -> String {
-    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms,priority,tags\r\n");
+    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms,priority,tags,found_params\r\n");
     for r in records {
         let cells = [
             r.status.to_string(),
@@ -169,6 +172,7 @@ fn csv(records: &[Record]) -> String {
             r.time_ms.to_string(),
             priority_name(r.priority).to_string(),
             r.tags.join(" "),
+            r.found_params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(" "),
         ];
         out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
         out.push_str("\r\n");

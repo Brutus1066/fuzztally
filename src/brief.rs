@@ -54,6 +54,7 @@ fn finding(first: &Record, same: &[&Record]) -> Value {
     put(&mut m, "tags", json!(first.tags));
     put(&mut m, "forms", Value::Array(first.forms.iter().map(form_json).collect()));
     put(&mut m, "params", json!(first.params));
+    put(&mut m, "found_params", json!(first.found_params.iter().map(|(n, how)| json!({ "name": n, "how": how })).collect::<Vec<_>>()));
     put(&mut m, "allow", json!(first.allow));
     if first.found_by != "wordlist" {
         put(&mut m, "found_by", json!(first.found_by));
