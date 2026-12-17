@@ -69,7 +69,13 @@ pub struct Config {
     pub concurrency: usize,
     /// Headers sent with every request (cookies, authorisation).
     pub headers: Vec<(String, String)>,
+    /// Ask a page where nothing was found again, with fewer names per request, in case it
+    /// reads only the first few names of a request.
+    pub thorough: bool,
 }
+
+/// Names per request of the second pass of `thorough`.
+const THOROUGH_CHUNK: usize = 8;
 
 /// A name the page reacts to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -711,6 +717,34 @@ pub fn endpoints(records: &[crate::output::Record], list: &str, max: usize) -> (
     (out, over)
 }
 
+/// One page: `discover`, and with `thorough`, a second pass at a smaller chunk when the
+/// first found nothing. Whatever the second pass finds replaces the first, with a note
+/// that says so; if it finds nothing either, the note says that it was tried.
+pub async fn discover_page<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config) -> Discovery {
+    let first = discover(s, base, names, cfg).await;
+    let small = Config { chunk: THOROUGH_CHUNK, ..cfg.clone() };
+    if !cfg.thorough || cfg.chunk <= THOROUGH_CHUNK || !first.found.is_empty() || first.not_tried > 0 || names.is_empty() {
+        return first;
+    }
+    let mut second = discover(s, base, names, &small).await;
+    if second.found.is_empty() {
+        let mut d = first;
+        d.notes.push(format!("asked again {THOROUGH_CHUNK} names at a time, in case the page reads only the first few names of a request: nothing more"));
+        return d;
+    }
+    let mut notes = first.notes;
+    notes.append(&mut second.notes);
+    notes.push(format!(
+        "nothing was found asking {} names at a time, but {} {} when asking {THOROUGH_CHUNK} at a time: the page reads fewer names per request than {}",
+        cfg.chunk,
+        second.found.len(),
+        if second.found.len() == 1 { "name was found" } else { "names were found" },
+        cfg.chunk
+    ));
+    second.notes = notes;
+    second
+}
+
 /// What a `--params` run came to.
 #[derive(Debug, Default)]
 pub struct Summary {
@@ -741,7 +775,7 @@ pub fn discover_blocking(
                             sum.stopped.get_or_insert(why);
                             Discovery { url: e.url.clone(), tried: e.names.len(), not_tried: e.names.len(), ..Discovery::default() }
                         } else {
-                            discover(&prober, &e.url, &e.names, cfg).await
+                            discover_page(&prober, &e.url, &e.names, cfg).await
                         };
                         on_page(&d);
                         sum.pages.push(d);
@@ -881,7 +915,7 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        Config { place: Where::Get, chunk: 25, concurrency: 4, headers: vec![] }
+        Config { place: Where::Get, chunk: 25, concurrency: 4, headers: vec![], thorough: false }
     }
 
     fn list(n: usize, real: &[&str]) -> Vec<String> {
@@ -1080,5 +1114,36 @@ mod tests {
         let d = discover(&page, "http://h.test/p", &names, &cfg()).await;
         assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
         assert!(d.notes.iter().any(|n| n.contains("only about the first 10")), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn thorough_asks_a_silent_page_again_with_fewer_names() {
+        // reads 10 names of each request, and nothing on it shows the cap: no name reacts but `debug`, far down
+        let mut names = list(200, &[]);
+        names[115] = "debug".into();
+        let mut page = Page::new(&[("debug", Reaction::Status(500))]);
+        page.reads = 10;
+        let plain = discover_page(&page, "http://h.test/p", &names, &cfg()).await;
+        assert!(plain.found.is_empty(), "{plain:?}");
+        let d = discover_page(&page, "http://h.test/p", &names, &Config { thorough: true, ..cfg() }).await;
+        assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
+        assert!(d.notes.iter().any(|n| n.contains("8 at a time")), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn thorough_says_so_when_the_second_pass_finds_nothing_either() {
+        let names = list(100, &[]);
+        let d = discover_page(&Page::new(&[]), "http://h.test/p", &names, &Config { thorough: true, ..cfg() }).await;
+        assert!(d.found.is_empty());
+        assert!(d.notes.iter().any(|n| n.contains("nothing more")), "{:?}", d.notes);
+    }
+
+    #[tokio::test]
+    async fn thorough_does_not_ask_again_when_something_was_found() {
+        let names = list(100, &["debug"]);
+        let page = Page::new(&[("debug", Reaction::Status(500))]);
+        let d = discover_page(&page, "http://h.test/p", &names, &Config { thorough: true, ..cfg() }).await;
+        assert_eq!(found(&d), vec![("debug", "status 200 -> 500")]);
+        assert!(!d.notes.iter().any(|n| n.contains("8 at a time")), "{:?}", d.notes);
     }
 }

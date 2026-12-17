@@ -671,6 +671,7 @@ fn main() -> ExitCode {
                 chunk: args.params_chunk,
                 concurrency: args.threads.clamp(1, 16),
                 headers: plan.template.headers.clone(),
+                thorough: args.params_thorough,
             };
             let mut shown = |d: &fuzztally::params::Discovery| print_params(d, out);
             match fuzztally::params::discover_blocking(opts.clone(), pages, &cfg, &mut shown) {
@@ -701,9 +702,9 @@ fn main() -> ExitCode {
                         eprintln!("note: {n}");
                     }
                     let empty = sum.pages.iter().filter(|d| d.found.is_empty() && d.not_tried < d.tried).count();
-                    if empty > 0 && args.params_chunk > 1 {
+                    if empty > 0 && args.params_chunk > 1 && !args.params_thorough {
                         eprintln!(
-                            "note: names were asked {} at a time. A page that reads fewer names per request than that hides the rest, and on the {} page(s) where nothing was found there was no name that reacts to check it with; --params-chunk 5 asks fewer at a time",
+                            "note: names were asked {} at a time. A page that reads fewer names per request than that hides the rest, and on the {} page(s) where nothing was found there was no name that reacts to check it with; --params-thorough asks those pages again with fewer names per request",
                             args.params_chunk, empty
                         );
                     }

@@ -210,6 +210,10 @@ pub struct Args {
     #[arg(long, default_value_t = 25, value_name = "N")]
     pub params_chunk: usize,
 
+    /// Where --params finds nothing on a page, ask it again with fewer names per request (8), in case the page reads only the first few names of a request. About three times the requests for those pages
+    #[arg(long)]
+    pub params_thorough: bool,
+
     /// Most pages --params looks at
     #[arg(long, default_value_t = 50, value_name = "N")]
     pub params_max: usize,
