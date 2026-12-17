@@ -189,69 +189,126 @@ struct Baseline {
     exact: Option<Fingerprint>,
     /// The page shows names or values it was given, whatever they are.
     echoes: bool,
-    /// The baseline replies were too unlike each other to compare structure.
-    unreliable: bool,
+    /// Replies to random names did not all look alike, so the shape of the page cannot be
+    /// trusted: only a changed status, redirect or type, and names shown back, count.
+    noisy: bool,
+    statuses: BTreeSet<u16>,
+    types: BTreeSet<String>,
+    redirects: BTreeSet<Option<String>>,
 }
 
 impl Baseline {
     /// How `fp` differs from the baseline, or `None` if it looks like it.
     fn change(&self, fp: &Fingerprint) -> Option<String> {
-        if self.unreliable {
-            return None;
-        }
+        let strong = !self.statuses.contains(&fp.status)
+            || !self.types.contains(&fp.content_type)
+            || !self.redirects.contains(&fp.redirect);
         let same = match &self.exact {
             Some(e) => e == fp,
             None => self.clusters.find(fp).is_some(),
         };
-        if same {
+        if (same && !strong) || (self.noisy && !strong) {
             return None;
         }
         let base = self.clusters.list.first();
         Some(match base {
-            Some(c) if c.status != fp.status => format!("status {} -> {}", c.status, fp.status),
-            Some(c) if c.redirect != fp.redirect => format!("redirect -> {}", fp.redirect.as_deref().unwrap_or("none")),
-            Some(c) if fp.len < c.len.0 || fp.len > c.len.1 => {
-                format!("size {} -> {}", c.len.0, fp.len)
+            Some(c) if !self.statuses.contains(&fp.status) => format!("status {} -> {}", c.status, fp.status),
+            Some(_) if !self.redirects.contains(&fp.redirect) => {
+                format!("redirect -> {}", fp.redirect.as_deref().unwrap_or("none"))
             }
+            Some(c) if c.content_type != fp.content_type => format!("type {} -> {}", c.content_type, fp.content_type),
+            Some(c) if fp.len < c.len.0 || fp.len > c.len.1 => format!("size {} -> {}", c.len.0, fp.len),
             _ => "page content changed".to_string(),
         })
     }
 }
 
+/// Requests used to learn the page: the plain page, groups and single random names make the
+/// model; a second set of random names, kept apart, measures how much the page varies.
+const MODEL_GROUPS: usize = 4;
+const MODEL_SOLOS: usize = 4;
+const HELD_GROUPS: usize = 2;
+const HELD_SOLOS: usize = 4;
+
+/// Learns the page with groups of up to `chunk` names; if the page will not answer those
+/// (a request that is too long, say) it tries again with shorter ones.
 async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<Baseline, String> {
-    let mut asks: Vec<Vec<(String, String)>> = vec![vec![]];
-    for _ in 0..3 {
-        asks.push((0..cfg.chunk.min(30)).map(|_| (random_name(), marker())).collect());
-    }
-    for _ in 0..2 {
-        asks.push(vec![(random_name(), marker())]);
-    }
-    let mut replies: Vec<(Vec<(String, String)>, Response)> = Vec::new();
-    let mut last = String::new();
-    for pairs in &asks {
-        match s.send(&build(base, cfg, pairs)).await {
-            Ok(r) => replies.push((pairs.clone(), r)),
-            Err(e) => last = e,
+    let mut size = cfg.chunk.min(30);
+    loop {
+        match learn_with(s, base, cfg, size).await {
+            Err(_) if size > 1 && s.stopped().is_none() => {
+                size = if size > 10 { 10 } else if size > 3 { 3 } else { 1 };
+            }
+            other => return other,
         }
     }
-    if replies.len() < 3 {
+}
+
+async fn learn_with<S: Sender>(s: &S, base: &str, cfg: &Config, size: usize) -> Result<Baseline, String> {
+    let random = |n: usize| -> Vec<(String, String)> { (0..n).map(|_| (random_name(), marker())).collect() };
+    let mut model: Vec<Vec<(String, String)>> = vec![vec![]];
+    model.extend((0..MODEL_GROUPS).map(|_| random(size)));
+    model.extend((0..MODEL_SOLOS).map(|_| random(1)));
+    let mut held: Vec<Vec<(String, String)>> = (0..HELD_GROUPS).map(|_| random(size)).collect();
+    held.extend((0..HELD_SOLOS).map(|_| random(1)));
+    let mut last = String::new();
+    let mut ask = async |sets: &Vec<Vec<(String, String)>>| {
+        let mut got = Vec::new();
+        for pairs in sets {
+            match s.send(&build(base, cfg, pairs)).await {
+                Ok(r) => got.push((pairs.clone(), r)),
+                Err(e) => last = e,
+            }
+        }
+        got
+    };
+    let model_replies = ask(&model).await;
+    let held_replies = ask(&held).await;
+    if model_replies.len() < MODEL_GROUPS + MODEL_SOLOS - 2 {
         return Err(if last.is_empty() { "the page gave no usable answers".into() } else { last });
     }
     // a page that shows random names or values back shows everything
-    let echoes = replies
+    let echoes = model_replies
         .iter()
+        .chain(&held_replies)
         .any(|(pairs, r)| pairs.iter().any(|(n, v)| r.body.contains(v.as_str()) || r.body.contains(n.as_str())));
+    let fingerprints = |replies: &[(Vec<(String, String)>, Response)]| -> Vec<Fingerprint> {
+        replies.iter().map(|(pairs, r)| Fingerprint::of(r, &strip_words(pairs, echoes))).collect()
+    };
+    let (model_fps, held_fps) = (fingerprints(&model_replies), fingerprints(&held_replies));
     let mut clusters = Clusters::default();
-    let mut fps = Vec::new();
-    for (pairs, r) in &replies {
-        let fp = Fingerprint::of(r, &strip_words(pairs, echoes));
-        clusters.learn(&fp, "baseline", true);
-        fps.push(fp);
+    for fp in &model_fps {
+        clusters.learn(fp, "baseline", true);
     }
-    let first = fps[0].clone();
-    let exact = fps.iter().all(|f| *f == first).then_some(first);
-    let unreliable = exact.is_none() && clusters.list.len() > 2;
-    Ok(Baseline { clusters, exact, echoes, unreliable })
+    // How many of the kept-apart replies the model does not recognise. Each one is an
+    // answer that was a false alarm, so this is how often the page cries wolf.
+    let exact = model_fps.first().filter(|f| model_fps.iter().all(|m| m == *f)).cloned();
+    let unlike = held_fps
+        .iter()
+        .filter(|fp| match &exact {
+            Some(e) => e != *fp,
+            None => clusters.find(fp).is_none(),
+        })
+        .count();
+    for fp in &held_fps {
+        clusters.learn(fp, "baseline", true);
+    }
+    let all: Vec<&Fingerprint> = model_fps.iter().chain(&held_fps).collect();
+    let exact = exact.filter(|e| unlike == 0 && all.iter().all(|f| *f == e));
+    // Noisy: replies the model did not recognise, many kinds of reply, or sizes that differ
+    // by more than a tenth between replies to names the page cannot know.
+    let (lo, hi) = all.iter().fold((usize::MAX, 0), |(lo, hi), f| (lo.min(f.len), hi.max(f.len)));
+    let wide = exact.is_none() && hi > 0 && (hi - lo) * 10 > hi;
+    let noisy = unlike > 0 || (exact.is_none() && clusters.list.len() > 2) || wide;
+    Ok(Baseline {
+        statuses: all.iter().map(|f| f.status).collect(),
+        types: all.iter().map(|f| f.content_type.clone()).collect(),
+        redirects: all.iter().map(|f| f.redirect.clone()).collect(),
+        clusters,
+        exact,
+        echoes,
+        noisy,
+    })
 }
 
 /// Asks with `names` (each with a fresh marker value) and says what happened.
@@ -277,8 +334,8 @@ struct Outcome {
 }
 
 /// Asks about `names`; if the request cannot be answered, cuts the group up until it can,
-/// so only the names that really cannot be asked are left unanswered. Returns, per call, a
-/// merged verdict as (positions reflected, changed) over the names.
+/// so only the names that really cannot be asked are left unanswered. Returns a merged
+/// verdict over the names: the positions shown back, and how the page changed.
 async fn robust<S: Sender>(
     s: &S,
     base: &str,
@@ -316,21 +373,70 @@ async fn robust<S: Sender>(
     (reflected, changed)
 }
 
-/// One name asked alone, twice with different markers and next to a random control.
-async fn confirm<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name: &str, first: &str, out: &mut Outcome) {
-    let control = random_name();
-    let (named, ctrl) = (probe(s, base, cfg, b, &[name]).await, probe(s, base, cfg, b, &[&control]).await);
-    match (named, ctrl) {
-        (Ok(n), Ok(c)) if n.differs() && !c.differs() => {
-            let how = if !n.reflected.is_empty() { "reflected".to_string() } else { n.changed.unwrap_or_else(|| first.to_string()) };
-            out.found.push((name.to_string(), how));
+/// True if asking about `names` again, up to twice, changes the page again. One odd reply
+/// is not a finding: pages that sometimes add a banner or a random block would otherwise
+/// send every run down a false trail.
+async fn reproduces<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: &[&str], out: &mut Outcome) -> bool {
+    for _ in 0..2 {
+        let (r, c) = robust(s, base, cfg, b, names, out).await;
+        if c.is_some() || !r.is_empty() {
+            return true;
         }
-        (Ok(n), Ok(c)) if n.differs() && c.differs() => {
-            out.note.push(format!("'{name}' and a random name both changed the page; it reacts to any extra name, not to this one"));
-            out.clean.push(name.to_string());
+    }
+    false
+}
+
+/// A name that stood out is asked alone three times, each with a new marker value, and
+/// three random names are asked alone as controls. It is found only if it differs every
+/// time and the controls never do. A name that is shown back three times is found whatever
+/// the controls do (a page that echoes everything is already known and not looked at this
+/// way).
+async fn confirm<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name: &str, out: &mut Outcome) {
+    let mut how: Option<String> = None;
+    let (mut shown, mut differing) = (0, 0);
+    for _ in 0..3 {
+        match probe(s, base, cfg, b, &[name]).await {
+            Ok(v) => {
+                if !v.differs() {
+                    // it did not stand out this time: not a name the page reacts to, as far as can be told
+                    out.unstable.push(name.to_string());
+                    return;
+                }
+                differing += 1;
+                shown += usize::from(!v.reflected.is_empty());
+                how = how.or(v.changed);
+            }
+            Err(e) => {
+                out.unanswered.push((name.to_string(), e));
+                return;
+            }
         }
-        (Ok(_), Ok(_)) => out.unstable.push(name.to_string()),
-        (Err(e), _) | (_, Err(e)) => out.unanswered.push((name.to_string(), e)),
+    }
+    if shown == 3 {
+        out.found.push((name.to_string(), "reflected".to_string()));
+        return;
+    }
+    // The controls count against the name only if they change the page the same way, and
+    // most of the time: a rare banner that lands on one control is not "any name does this".
+    let kind = |c: &str| if c.starts_with("status") || c.starts_with("redirect") || c.starts_with("type") { c.to_string() } else { c.split(' ').next().unwrap_or("").to_string() };
+    let named_kind = how.as_deref().map(kind);
+    let mut control = 0;
+    for _ in 0..3 {
+        match probe(s, base, cfg, b, &[&random_name()]).await {
+            Ok(v) => control += usize::from(v.changed.as_deref().map(kind) == named_kind && named_kind.is_some()),
+            Err(e) => {
+                out.unanswered.push((name.to_string(), e));
+                return;
+            }
+        }
+    }
+    if differing == 3 && control < 2 {
+        out.found.push((name.to_string(), how.unwrap_or_else(|| "page changed".into())));
+    } else if control >= 2 {
+        out.note.push(format!("'{name}' and a random name both changed the page; it reacts to any extra name, not to this one"));
+        out.clean.push(name.to_string());
+    } else {
+        out.unstable.push(name.to_string());
     }
 }
 
@@ -343,27 +449,31 @@ async fn group<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: 
     let all: Vec<&str> = names.iter().map(String::as_str).collect();
     let (reflected, changed) = robust(s, base, cfg, b, &all, &mut out).await;
     let unanswered: BTreeSet<String> = out.unanswered.iter().map(|(n, _)| n.clone()).collect();
-    let mut candidates: Vec<(String, String)> = reflected.iter().map(|&i| (all[i].to_string(), "reflected".to_string())).collect();
+    let mut candidates: Vec<String> = reflected.iter().map(|&i| all[i].to_string()).collect();
     let reflected_names: BTreeSet<&str> = reflected.iter().map(|&i| all[i]).collect();
     let rest: Vec<&str> = all.iter().copied().filter(|n| !reflected_names.contains(n) && !unanswered.contains(*n)).collect();
     // A name that is shown back changes the page by itself being shown. Ask again without
     // the names already found, or the names next to them would be blamed for it.
     let (rest, changed) = if !reflected.is_empty() && changed.is_some() && !rest.is_empty() {
         let (again, ch) = robust(s, base, cfg, b, &rest, &mut out).await;
-        for &i in &again {
-            candidates.push((rest[i].to_string(), "reflected".to_string()));
-        }
+        candidates.extend(again.iter().map(|&i| rest[i].to_string()));
         let skip: BTreeSet<&str> = again.iter().map(|&i| rest[i]).collect();
         (rest.iter().copied().filter(|n| !skip.contains(n)).collect::<Vec<&str>>(), ch)
     } else {
         (rest, changed)
+    };
+    // a page that changed once and not when asked again was only varying
+    let changed = if changed.is_some() && !rest.is_empty() && !reproduces(s, base, cfg, b, &rest, &mut out).await {
+        out.note.push("the page changed once for a group of names and not when asked again; it varies on its own".into());
+        None
+    } else {
+        changed
     };
     if changed.is_none() {
         out.clean.extend(rest.iter().map(|n| n.to_string()));
     } else {
         // cut the changed group in halves until single names are left
         let mut level: Vec<Vec<&str>> = vec![rest.clone()];
-        let reason = changed.clone().unwrap_or_default();
         let mut guard = 0;
         while !level.is_empty() {
             guard += 1;
@@ -373,9 +483,7 @@ async fn group<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: 
             let mut next: Vec<Vec<&str>> = Vec::new();
             for g in level {
                 if g.len() <= 1 {
-                    if let Some(n) = g.first() {
-                        candidates.push((n.to_string(), reason.clone()));
-                    }
+                    candidates.extend(g.iter().map(|n| n.to_string()));
                     continue;
                 }
                 let mid = g.len() / 2;
@@ -385,9 +493,7 @@ async fn group<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: 
                 let mut explained = false;
                 let mut cleared: Vec<&str> = Vec::new();
                 for (half, refl, ch) in [(a, ra, ca), (z, rz, cz)] {
-                    for &i in &refl {
-                        candidates.push((half[i].to_string(), "reflected".to_string()));
-                    }
+                    candidates.extend(refl.iter().map(|&i| half[i].to_string()));
                     let skip: BTreeSet<&str> = refl.iter().map(|&i| half[i]).collect();
                     let kept: Vec<&str> = half.iter().copied().filter(|n| !skip.contains(n)).collect();
                     if ch.is_some() {
@@ -399,59 +505,41 @@ async fn group<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, names: 
                 }
                 if explained {
                     out.clean.extend(cleared.iter().map(|n| n.to_string()));
-                } else {
-                    // the group differed but neither half does: it takes several names
+                } else if reproduces(s, base, cfg, b, &g, &mut out).await {
+                    // the group differs again but neither half does: it takes several names
                     // together. Ask each one alone.
                     out.note.push(format!("{} names changed the page only together; each was asked alone", g.len()));
                     for n in &g {
                         let (r1, c1) = robust(s, base, cfg, b, &[n], &mut out).await;
-                        if !r1.is_empty() {
-                            candidates.push((n.to_string(), "reflected".to_string()));
-                        } else if let Some(c) = c1 {
-                            candidates.push((n.to_string(), c));
+                        if !r1.is_empty() || c1.is_some() {
+                            candidates.push(n.to_string());
                         } else {
                             out.clean.push(n.to_string());
                         }
                     }
+                } else {
+                    out.note.push("the page changed once for a group of names and not when asked again; it varies on its own".into());
+                    out.clean.extend(g.iter().map(|n| n.to_string()));
                 }
             }
             level = next;
         }
     }
     let mut seen = BTreeSet::new();
-    for (name, how) in candidates {
+    for name in candidates {
         if seen.insert(name.clone()) {
-            confirm(s, base, cfg, b, &name, &how, &mut out).await;
+            confirm(s, base, cfg, b, &name, &mut out).await;
         }
     }
     out
 }
 
-/// Finds which of `names` the page at `base` reacts to.
-pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config) -> Discovery {
+/// The whole list, asked `chunk` names at a time.
+async fn pass<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config, b: &Baseline) -> Discovery {
     let mut d = Discovery { url: base.to_string(), tried: names.len(), ..Discovery::default() };
-    let b = match learn(s, base, cfg).await {
-        Ok(b) => b,
-        Err(e) => {
-            d.not_tried = names.len();
-            d.notes.push(format!("not checked: could not learn how the page answers ({e})"));
-            return d;
-        }
-    };
-    if b.echoes {
-        d.notes.push("the page shows back the names or values it is given, so only changes of the page count here".into());
-    }
-    if b.unreliable {
-        d.notes.push("the page differs from one request to the next, so only names it shows back can be found".into());
-    }
-    let chunk = cfg.chunk.max(1);
-    let groups: Vec<Vec<String>> = names.chunks(chunk).map(<[String]>::to_vec).collect();
-    let b = &b;
-    let outcomes: Vec<(Vec<String>, Outcome)> = stream::iter(groups)
-        .map(|g| async move {
-            let o = group(s, base, cfg, b, g.clone()).await;
-            (g, o)
-        })
+    let groups: Vec<Vec<String>> = names.chunks(cfg.chunk.max(1)).map(<[String]>::to_vec).collect();
+    let outcomes: Vec<Outcome> = stream::iter(groups)
+        .map(|g| async move { group(s, base, cfg, b, g).await })
         .buffer_unordered(cfg.concurrency.max(1))
         .collect()
         .await;
@@ -464,7 +552,7 @@ pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Conf
         let e = state.entry(name.to_string()).or_insert(0);
         *e = (*e).max(rank);
     };
-    for (_, o) in outcomes {
+    for o in outcomes {
         o.clean.iter().for_each(|n| set(n, 1));
         o.unanswered.iter().for_each(|(n, why)| {
             set(n, 2);
@@ -488,6 +576,100 @@ pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Conf
             Some(2) => d.unanswered.push((n.clone(), reasons.remove(n).unwrap_or_default())),
             Some(_) => d.not_found += 1,
             None => d.not_tried += 1,
+        }
+    }
+    d
+}
+
+/// A request with `chunk - 1` random names and then `name` last.
+async fn at_the_end<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name: &str, position: usize) -> Option<bool> {
+    let fillers: Vec<String> = (1..position).map(|_| random_name()).collect();
+    let mut names: Vec<&str> = fillers.iter().map(String::as_str).collect();
+    names.push(name);
+    let v = probe(s, base, cfg, b, &names).await.ok()?;
+    Some(v.changed.is_some() || v.reflected.contains(&(names.len() - 1)))
+}
+
+/// Some pages read only the first few names of a request. A name that is known to react is
+/// put last in a full group: if it then does nothing, the largest position at which it
+/// still works is found by halving. `None` means every position works (or cannot be told).
+async fn names_read<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name: &str) -> Option<usize> {
+    if cfg.chunk <= 1 || at_the_end(s, base, cfg, b, name, cfg.chunk).await? {
+        return None;
+    }
+    let (mut works, mut fails) = (1usize, cfg.chunk);
+    while fails - works > 1 {
+        let mid = (works + fails) / 2;
+        if at_the_end(s, base, cfg, b, name, mid).await? {
+            works = mid;
+        } else {
+            fails = mid;
+        }
+    }
+    Some(works)
+}
+
+/// A page that shows names back, asked with a full group: the last name is shown only if
+/// the page read that far.
+async fn echo_limit<S: Sender>(s: &S, base: &str, cfg: &Config) -> Option<usize> {
+    if cfg.chunk <= 1 {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = (0..cfg.chunk).map(|_| (random_name(), marker())).collect();
+    let r = s.send(&build(base, cfg, &pairs)).await.ok()?;
+    let shown: Vec<bool> = pairs.iter().map(|(n, v)| r.body.contains(v.as_str()) || r.body.contains(n.as_str())).collect();
+    let last = shown.iter().rposition(|x| *x)?;
+    (last + 1 < cfg.chunk && !shown[cfg.chunk - 1]).then_some(last + 1)
+}
+
+/// Finds which of `names` the page at `base` reacts to.
+pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config) -> Discovery {
+    let mut d = Discovery { url: base.to_string(), tried: names.len(), ..Discovery::default() };
+    let b = match learn(s, base, cfg).await {
+        Ok(b) => b,
+        Err(e) => {
+            d.not_tried = names.len();
+            d.notes.push(format!("not checked: could not learn how the page answers ({e})"));
+            return d;
+        }
+    };
+    if b.echoes {
+        d.notes.push("the page shows back the names or values it is given, so only changes of the page count here".into());
+    }
+    if b.noisy {
+        d.notes.push(
+            "the page differs from one request to the next, so only names it shows back and changes of status, redirect or type can be found".into(),
+        );
+    }
+    let mut cfg = cfg.clone();
+    if b.echoes
+        && let Some(limit) = echo_limit(s, base, &cfg).await
+    {
+        d.notes.push(format!("the page reads only about the first {limit} names of a request; they are asked {limit} at a time"));
+        cfg.chunk = limit;
+    }
+    let mut first = pass(s, base, names, &cfg, &b).await;
+    // a name that reacts shows whether the page reads every name of a long request
+    if let Some(f) = first.found.first().cloned()
+        && let Some(limit) = names_read(s, base, &cfg, &b, &f.name).await
+    {
+        first.notes.push(format!("the page reads only about the first {limit} names of a request; the rest were asked again {limit} at a time"));
+        cfg.chunk = limit;
+        let left: Vec<String> = names.iter().filter(|n| !first.found.iter().any(|f| &f.name == *n)).cloned().collect();
+        let mut again = pass(s, base, &left, &cfg, &b).await;
+        again.found.splice(0..0, first.found.clone());
+        again.tried = names.len();
+        again.notes.splice(0..0, first.notes.clone());
+        first = again;
+    }
+    d.found = first.found;
+    d.not_found = first.not_found;
+    d.unstable = first.unstable;
+    d.unanswered = first.unanswered;
+    d.not_tried = first.not_tried;
+    for n in first.notes {
+        if !d.notes.contains(&n) {
+            d.notes.push(n);
         }
     }
     d.found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -543,25 +725,36 @@ pub fn discover_blocking(
     opts: crate::engine::Options,
     endpoints: Vec<Endpoint>,
     cfg: &Config,
-    on_page: &mut dyn FnMut(&Discovery),
+    on_page: &mut (dyn FnMut(&Discovery) + Send),
 ) -> Result<Summary, String> {
-    crate::engine::runtime()?.block_on(async {
-        let prober = crate::engine::Prober::new(opts).await?;
-        let mut sum = Summary::default();
-        for e in endpoints {
-            let d = if let Some(why) = prober.stopped() {
-                sum.stopped.get_or_insert(why);
-                Discovery { url: e.url.clone(), tried: e.names.len(), not_tried: e.names.len(), ..Discovery::default() }
-            } else {
-                discover(&prober, &e.url, &e.names, cfg).await
-            };
-            on_page(&d);
-            sum.pages.push(d);
-        }
-        sum.stopped = sum.stopped.or_else(|| prober.stopped());
-        sum.requests = prober.requests();
-        sum.notes = prober.warnings();
-        Ok(sum)
+    // The futures here are deep (groups inside groups) and large in a debug build, more than
+    // the main thread's stack holds on Windows, so the work runs on a thread of its own.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn_scoped(scope, || {
+                crate::engine::runtime()?.block_on(async {
+                    let prober = crate::engine::Prober::new(opts).await?;
+                    let mut sum = Summary::default();
+                    for e in endpoints {
+                        let d = if let Some(why) = prober.stopped() {
+                            sum.stopped.get_or_insert(why);
+                            Discovery { url: e.url.clone(), tried: e.names.len(), not_tried: e.names.len(), ..Discovery::default() }
+                        } else {
+                            discover(&prober, &e.url, &e.names, cfg).await
+                        };
+                        on_page(&d);
+                        sum.pages.push(d);
+                    }
+                    sum.stopped = sum.stopped.or_else(|| prober.stopped());
+                    sum.requests = prober.requests();
+                    sum.notes = prober.warnings();
+                    Ok(sum)
+                })
+            })
+            .map_err(|e| format!("could not start the parameter search: {e}"))?
+            .join()
+            .map_err(|_| "the parameter search stopped unexpectedly".to_string())?
     })
 }
 
@@ -592,6 +785,12 @@ mod tests {
         pair: Option<(&'static str, &'static str)>,
         /// The page carries a different number each time.
         noisy: bool,
+        /// The page has a random amount of content each time.
+        varies: bool,
+        /// A random banner on this share of replies.
+        banner: f64,
+        /// Only the first this many names of a request are read.
+        reads: usize,
         sent: Mutex<usize>,
         calls: Mutex<Vec<usize>>,
     }
@@ -604,6 +803,9 @@ mod tests {
                 echo: false,
                 pair: None,
                 noisy: false,
+                varies: false,
+                banner: 0.0,
+                reads: usize::MAX,
                 sent: Mutex::new(0),
                 calls: Mutex::new(vec![]),
             }
@@ -620,13 +822,21 @@ mod tests {
 
     impl Sender for Page {
         fn send(&self, req: &Request) -> impl Future<Output = Result<Response, String>> + Send {
-            let pairs = pairs_of(req);
+            let mut pairs = pairs_of(req);
             *self.sent.lock().unwrap() += 1;
             self.calls.lock().unwrap().push(pairs.len());
+            let asked = pairs.len();
+            pairs.truncate(self.reads);
             let mut status = 200;
             let mut body = String::from("<html><title>Shop</title><body>Welcome to the shop. Nothing to see. ");
             body.push_str(&"filler text for the page ".repeat(40));
-            let mut failed = pairs.len() > self.max_names;
+            let mut failed = asked > self.max_names;
+            if self.varies {
+                body.push_str(&" story link text ".repeat(fastrand::usize(1..200)));
+            }
+            if fastrand::f64() < self.banner {
+                body.push_str("<aside><h3>Flash sale</h3><ul><li>one</li><li>two</li></ul></aside> <p>for a limited time only</p>");
+            }
             if self.noisy {
                 body.push_str(&format!(" visitors {}", fastrand::u32(..)));
             }
@@ -700,7 +910,7 @@ mod tests {
         assert_eq!(d.found.len() + d.not_found + d.unstable.len() + d.unanswered.len() + d.not_tried, 300);
         assert_eq!((d.not_found, d.unstable.len(), d.unanswered.len(), d.not_tried), (297, 0, 0, 0));
         // far fewer requests than one per name
-        assert!(*page.sent.lock().unwrap() < 120, "{}", page.sent.lock().unwrap());
+        assert!(*page.sent.lock().unwrap() < 160, "{}", page.sent.lock().unwrap());
     }
 
     #[tokio::test]
@@ -729,7 +939,7 @@ mod tests {
         assert!(d.found.is_empty());
         assert_eq!(d.not_found, 200);
         // baseline (6) + one request per group of 25
-        assert_eq!(*page.sent.lock().unwrap(), 6 + 8);
+        assert_eq!(*page.sent.lock().unwrap(), 15 + 8);
     }
 
     #[tokio::test]
@@ -801,5 +1011,74 @@ mod tests {
         assert_eq!(got, vec!["extra", "q", "page"]);
         assert_eq!(query_names("http://h/p?a=1&b&=3&c=2#f"), ["a", "b", "c"].map(String::from).into());
         assert!(names_from(BUILT_IN, &[], &BTreeSet::new()).len() > 400);
+    }
+
+    /// MiSFiT's scenarios, run many times: the result must be exact every time.
+    async fn runs<F: Fn() -> Page>(n: usize, make: F, names: &[String]) -> Vec<Discovery> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(discover(&make(), "http://h.test/p", names, &cfg()).await);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_page_that_varies_a_lot_still_gives_the_right_answer() {
+        // the content differs every time; `debug` answers 403 and is the only real name
+        let names = list(200, &["debug"]);
+        for d in runs(60, || { let mut p = Page::new(&[("debug", Reaction::Status(403))]); p.varies = true; p }, &names).await {
+            assert_eq!(found(&d), vec![("debug", "status 200 -> 403")], "{d:?}");
+            assert!(d.unanswered.is_empty() && d.not_tried == 0, "{d:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_varies_a_lot_and_has_nothing_gives_nothing() {
+        let names = list(200, &[]);
+        for d in runs(60, || { let mut p = Page::new(&[]); p.varies = true; p }, &names).await {
+            assert!(d.found.is_empty(), "{d:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rare_random_banner_is_not_a_parameter() {
+        let names = list(200, &[]);
+        for d in runs(150, || { let mut p = Page::new(&[]); p.banner = 0.08; p }, &names).await {
+            assert!(d.found.is_empty(), "{d:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_real_parameter_is_still_found_next_to_a_rare_banner() {
+        let names = list(200, &["debug"]);
+        for d in runs(60, || { let mut p = Page::new(&[("debug", Reaction::Status(500))]); p.banner = 0.08; p }, &names).await {
+            assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_reads_only_the_first_names_is_found_out_by_a_name_that_reacts() {
+        // reads 10 names of each request; `q` is early, `debug` is far down the list
+        let mut names = list(200, &[]);
+        names[2] = "q".into();
+        names[115] = "debug".into();
+        let mut page = Page::new(&[("q", Reaction::Reflect), ("debug", Reaction::Status(500))]);
+        page.reads = 10;
+        let d = discover(&page, "http://h.test/p", &names, &cfg()).await;
+        assert_eq!(d.found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["debug", "q"], "{d:?}");
+        assert!(d.notes.iter().any(|n| n.contains("only about the first 10")), "{:?}", d.notes);
+        assert_eq!(d.found.len() + d.not_found + d.unstable.len() + d.unanswered.len() + d.not_tried, 200);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_echoes_and_reads_only_the_first_names_is_noticed_at_once() {
+        let mut names = list(200, &[]);
+        names[115] = "debug".into();
+        let mut page = Page::new(&[("debug", Reaction::Status(500))]);
+        page.echo = true;
+        page.reads = 10;
+        let d = discover(&page, "http://h.test/p", &names, &cfg()).await;
+        assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
+        assert!(d.notes.iter().any(|n| n.contains("only about the first 10")), "{:?}", d.notes);
     }
 }

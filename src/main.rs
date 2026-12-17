@@ -679,13 +679,13 @@ fn main() -> ExitCode {
                     for d in &sum.pages {
                         found += d.found.len();
                         asked += d.tried;
-                        left += d.unanswered.len() + d.not_tried + d.unstable.len();
+                        left += d.unanswered.len() + d.not_tried;
                         if let Some(rec) = records.iter_mut().find(|r| r.method == "GET" && r.url.split(['?', '#']).next() == Some(d.url.as_str())) {
                             rec.found_params = d.found.iter().map(|f| (f.name.clone(), f.how.clone())).collect();
                         }
                     }
                     let line = format!(
-                        "params: {} pages, {} names asked: {} found, {} not answered or not confirmed  ({} requests)",
+                        "params: {} pages, {} names asked: {} found, {} without an answer  ({} requests)",
                         sum.pages.len(),
                         thousands(asked as u64),
                         found,
@@ -699,6 +699,13 @@ fn main() -> ExitCode {
                     }
                     for n in &sum.notes {
                         eprintln!("note: {n}");
+                    }
+                    let empty = sum.pages.iter().filter(|d| d.found.is_empty() && d.not_tried < d.tried).count();
+                    if empty > 0 && args.params_chunk > 1 {
+                        eprintln!(
+                            "note: names were asked {} at a time. A page that reads fewer names per request than that hides the rest, and on the {} page(s) where nothing was found there was no name that reacts to check it with; --params-chunk 5 asks fewer at a time",
+                            args.params_chunk, empty
+                        );
                     }
                     if let Some(why) = &sum.stopped {
                         eprintln!("stopped: {why}");
