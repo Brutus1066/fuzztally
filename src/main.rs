@@ -99,7 +99,7 @@ struct Live {
     /// Told apart by the words, not the URL: with the word in the body or a header every
     /// request has the same URL.
     announced: Mutex<Vec<(Vec<String>, String)>>,
-    /// The marker is in the URL, so the URL says which word it was.
+    /// Every marker is in the URL, so the URL says which words it was.
     url_has_marker: bool,
 }
 
@@ -469,7 +469,9 @@ fn main() -> ExitCode {
     // Hits are printed as they are confirmed, on a terminal only: with the output
     // redirected, the table at the end of each folder is all there is.
     let url_has_marker = plan.connect.is_none() && plan.specs.iter().any(|s| plan.template.url.contains(&s.name));
-    let live = (status.is_some() && !args.no_live).then(|| Arc::new(Live { url_has_marker, ..Live::default() }));
+    // a hit's word may be left out of a live line only when every marker is in the URL
+    let markers_in_url = plan.connect.is_none() && plan.specs.iter().all(|s| plan.template.url.contains(&s.name));
+    let live = (status.is_some() && !args.no_live).then(|| Arc::new(Live { url_has_marker: markers_in_url, ..Live::default() }));
     let opts = match (&live, &status) {
         (Some(live), Some(status)) => {
             let (live, status, filter) = (live.clone(), status.clone(), filter.clone());
