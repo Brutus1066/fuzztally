@@ -5,6 +5,13 @@ use crate::marker::{self, WordlistSpec};
 use crate::request::{self, Template};
 use crate::wordlist::{self, Combos, Wordlist};
 
+/// Where to connect for `--vhost`: every name under `domain` goes to `addresses`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connect {
+    pub domain: String,
+    pub addresses: Vec<std::net::SocketAddr>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub template: Template,
@@ -16,6 +23,8 @@ pub struct Plan {
     /// Every target URL; the first is `template.url`. The others differ only in the part
     /// before the path (scheme, host and port).
     pub targets: Vec<String>,
+    /// Set by `--vhost`.
+    pub connect: Option<Connect>,
 }
 
 /// The part of a URL after its scheme, host and port.
@@ -100,7 +109,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             body: args.data.clone(),
         },
     };
-    let targets = match &args.request {
+    let mut targets = match &args.request {
         Some(_) => vec![template.url.clone()],
         None => target_list(args)?,
     };
@@ -129,6 +138,25 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
     for h in &args.headers {
         template.headers.push(request::parse_header(h)?);
     }
+    let connect = match &args.vhost {
+        Some(domain) => {
+            if targets.len() > 1 {
+                return Err("--vhost takes one -u: the server to connect to".into());
+            }
+            if template.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+                return Err("--vhost sets the Host header itself; remove -H Host".into());
+            }
+            if specs.len() != 1 || specs[0].name != args.marker {
+                return Err("--vhost takes one wordlist of names".into());
+            }
+            let (url, connect) = vhost_target(&targets[0], domain, &args.marker)?;
+            // jobs are built from the target list, so it has to carry the marker too
+            targets[0] = url.clone();
+            template.url = url;
+            Some(connect)
+        }
+        None => None,
+    };
     if let Some(c) = &args.cookie {
         set_header(&mut template.headers, "Cookie", c);
     }
@@ -266,6 +294,12 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
                 ));
             }
         }
+        if connect.is_some() {
+            let dropped = keep_host_names(&mut l.words);
+            if dropped > 0 {
+                warnings.push(format!("{}: {dropped} words cannot be part of a host name and are not sent", s.path));
+            }
+        }
         lists.push(l);
     }
     let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode);
@@ -286,7 +320,45 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         .total()
         .ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
 
-    Ok(Plan { template, specs, lists, combos, total, warnings, targets })
+    Ok(Plan { template, specs, lists, combos, total, warnings, targets, connect })
+}
+
+/// The URL with the marker as the first part of the host name, and where to connect.
+fn vhost_target(server: &str, domain: &str, marker: &str) -> Result<(String, Connect), String> {
+    if server.contains(marker) {
+        return Err(format!("with --vhost the URL names the server only; remove {marker} from it"));
+    }
+    let domain = domain.trim_matches('.').to_ascii_lowercase();
+    if !domain.split('.').all(is_label) || domain.parse::<std::net::IpAddr>().is_ok() {
+        return Err(format!("--vhost needs a domain like example.com, not '{domain}'"));
+    }
+    let url = reqwest::Url::parse(server).map_err(|e| format!("the URL '{server}': {e}"))?;
+    let port = url.port_or_known_default().ok_or_else(|| format!("the URL '{server}' has no port"))?;
+    let addresses = url
+        .socket_addrs(|| Some(port))
+        .map_err(|e| format!("cannot find the address of '{server}': {e}"))?;
+    let port = url.port().map_or(String::new(), |p| format!(":{p}"));
+    let query = url.query().map_or(String::new(), |q| format!("?{q}"));
+    let with_marker = format!("{}://{marker}.{domain}{port}{}{query}", url.scheme(), url.path());
+    Ok((with_marker, Connect { domain, addresses }))
+}
+
+fn is_label(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 63 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Lower-cases the words (host names have no case), drops repeats and words that cannot be
+/// in a host name. Returns how many of the latter there were.
+fn keep_host_names(words: &mut Vec<String>) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut dropped = 0;
+    words.retain_mut(|w| {
+        w.make_ascii_lowercase();
+        let usable = w.split('.').all(is_label);
+        dropped += usize::from(!usable);
+        usable && seen.insert(w.clone())
+    });
+    dropped
 }
 
 fn plural_ext(n: usize) -> String {

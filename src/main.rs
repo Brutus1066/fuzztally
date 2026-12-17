@@ -369,6 +369,7 @@ fn main() -> ExitCode {
         Arc::new(StatusLine { progress: progress.clone(), shown: Mutex::new(0), done: AtomicBool::new(false) })
     });
     let opts = Options {
+        connect_to: plan.connect.clone(),
         concurrency: args.threads,
         timeout: Duration::from_secs(args.timeout),
         retries: args.retries,
@@ -494,7 +495,7 @@ fn main() -> ExitCode {
     });
 
     let target = plan.template.url.clone();
-    let url_has_marker = plan.specs.iter().any(|s| target.contains(&s.name));
+    let url_has_marker = plan.connect.is_none() && plan.specs.iter().any(|s| target.contains(&s.name));
     let show_headers = recursion.is_some() || args.backups || args.crawl || plan.targets.len() > 1;
     let ticker = status.as_ref().map(|s| s.start());
     let mut on_folder = |f: &FolderReport| {

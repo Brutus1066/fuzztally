@@ -27,6 +27,8 @@ The marker word is `TALLY`. Put it where the word should go: the URL, the method
 ```
 fuzztally -u https://site.test/TALLY -w words.txt
 fuzztally -u https://site.test/ -H "X-Forwarded-Host: TALLY" -w hosts.txt
+# virtual hosts: each name is sent as Host and as the TLS server name (SNI)
+fuzztally -u https://203.0.113.10/ --vhost site.test -w names.txt -k
 fuzztally -u https://site.test/login -X POST -d "user=TALLY&pass=x" -w users.txt
 fuzztally -u https://site.test/admin -X TALLY -w methods.txt          # which methods a page takes
 fuzztally -u "https://site.test/search?TALLY=1" -w params.txt         # which parameters change the page

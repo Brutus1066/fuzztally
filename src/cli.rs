@@ -17,6 +17,12 @@ pub struct Args {
     #[arg(short = 'u', long = "url", required_unless_present_any = ["urls_file", "request"])]
     pub urls: Vec<String>,
 
+    /// Find virtual hosts: try each word as WORD.DOMAIN on the server named by -u. The name
+    /// is sent as the Host header and, over https, as the TLS server name (SNI). Use -k if
+    /// the server's certificate does not cover the names
+    #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["urls_file", "request", "recursion", "crawl", "backups", "follow_redirects", "proxy", "replay_proxy", "target_words"])]
+    pub vhost: Option<String>,
+
     /// A file of target URLs, one per line (same rules as several -u)
     #[arg(long, value_name = "FILE")]
     pub urls_file: Option<String>,

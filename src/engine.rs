@@ -40,6 +40,8 @@ const BATCH_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// `--vhost`: connect every name under a domain to fixed addresses.
+    pub connect_to: Option<crate::prepare::Connect>,
     pub concurrency: usize,
     pub timeout: Duration,
     /// Bodies are read up to this many bytes.
@@ -97,6 +99,7 @@ pub struct Progress {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            connect_to: None,
             concurrency: 20,
             timeout: Duration::from_secs(10),
             max_body: 1 << 20,
@@ -963,6 +966,27 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
     Ok(out)
 }
 
+/// Answers every name under one domain with the given addresses, so the name goes into the
+/// Host header and the TLS server name while the connection goes to one server. Other
+/// names are refused: nothing else is ever contacted.
+struct Pinned(crate::prepare::Connect);
+
+impl reqwest::dns::Resolve for Pinned {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let name = name.as_str().to_ascii_lowercase();
+        let ours = name.strip_suffix(self.0.domain.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+        // port 0: the client uses the URL's port
+        let addresses: Vec<std::net::SocketAddr> =
+            self.0.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), 0)).collect();
+        Box::pin(async move {
+            if !ours {
+                return Err(format!("'{name}' is outside the --vhost domain").into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// The HTTP client every request goes through: no redirects followed, the timeout and
 /// certificate choice from `opts`, and `proxy` if one is given. With no proxy, none is
 /// used, not even one set in the environment, so the scan goes where the URL says.
@@ -973,6 +997,9 @@ pub fn build_client(opts: &Options, proxy: Option<&str>) -> Result<reqwest::Clie
         .user_agent(concat!("fuzztally/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(opts.insecure)
         .no_proxy();
+    if let Some(c) = &opts.connect_to {
+        b = b.dns_resolver(Arc::new(Pinned(c.clone())));
+    }
     if let Some(p) = proxy {
         let ok_scheme = ["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| p.starts_with(s));
         if !ok_scheme {

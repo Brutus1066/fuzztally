@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `--vhost DOMAIN`: find virtual hosts. Each word is tried as WORD.DOMAIN on the server given by `-u`, as both the Host header and the TLS server name, so sites chosen by SNI are found too.
+
 ## 0.6.0
 
 Says more about what it finds, follows what the site names, and works with AI agents.
