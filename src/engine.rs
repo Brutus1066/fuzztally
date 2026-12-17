@@ -304,14 +304,22 @@ fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
 }
 
 /// The reply to random `probe` words as it would read for `words`: each random word that
-/// the reply shows is replaced by the word in the same place. Random words are letters and
+/// the reply shows is replaced by the word in the same place, also where the page shows it
+/// in capitals or with a capital first letter. Random words are lower-case letters and
 /// digits (with the word's extension or slash), so no other text of the reply can change.
 fn with_words(r: &Response, probe: &[String], words: &[String]) -> Response {
+    fn capital(s: &str) -> String {
+        let mut c = s.chars();
+        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    }
     let mut out = r.clone();
     for (p, w) in probe.iter().zip(words) {
-        if p != w {
-            out.body = out.body.replace(p.as_str(), w);
-            out.location = out.location.map(|l| l.replace(p.as_str(), w));
+        if p == w {
+            continue;
+        }
+        for (from, to) in [(p.clone(), w.clone()), (p.to_uppercase(), w.to_uppercase()), (capital(p), capital(w))] {
+            out.body = out.body.replace(&from, &to);
+            out.location = out.location.map(|l| l.replace(&from, &to));
         }
     }
     out
@@ -1191,6 +1199,22 @@ pub fn scan_blocking(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_words_puts_the_word_where_the_random_word_was() {
+        let r = Response {
+            status: 404,
+            content_type: "text/html".into(),
+            location: Some("/login?next=/q7x2k9a1b0".into()),
+            body: "q7x2k9a1b0, Q7x2k9a1b0, Q7X2K9A1B0, q7x2k9a1b0q7x2k9a1b0 and page".into(),
+            raw_len: 0,
+            elapsed_ms: 0,
+            meta: Default::default(),
+        };
+        let out = with_words(&r, &["q7x2k9a1b0".into(), "same".into()], &["server".into(), "same".into()]);
+        assert_eq!(out.body, "server, Server, SERVER, serverserver and page");
+        assert_eq!(out.location.as_deref(), Some("/login?next=/server"));
+    }
 
     #[test]
     fn strip_list_has_url_path_and_words() {
