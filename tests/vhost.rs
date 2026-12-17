@@ -166,7 +166,7 @@ fn a_certificate_nobody_trusts_is_an_error_not_an_empty_result() {
 #[test]
 fn options_that_would_send_requests_elsewhere_are_refused() {
     let s = start(false, Routes::ByHost);
-    for extra in [["--proxy", "http://127.0.0.1:9"], ["--replay-proxy", "http://127.0.0.1:9"]] {
+    for extra in [["-e", "php"], ["--proxy", "http://127.0.0.1:9"], ["--replay-proxy", "http://127.0.0.1:9"]] {
         let (code, _, text) = scan(&s, "http", &extra);
         assert_ne!(code, 0, "{text}");
         assert!(text.contains("cannot be used with"), "{text}");
