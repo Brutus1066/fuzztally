@@ -50,6 +50,13 @@ pub fn plan_id(plan: &Plan, extra: &str) -> String {
     }
     fnv1a(&mut h, t.body.as_deref().unwrap_or("\u{0}none"));
     fnv1a(&mut h, &format!("{:?}", plan.combos.mode()));
+    // --vhost: where the names are asked, which the URL does not say
+    if let Some(c) = &plan.connect {
+        fnv1a(&mut h, &c.domain);
+        for a in &c.addresses {
+            fnv1a(&mut h, &a.to_string());
+        }
+    }
     for (s, l) in plan.specs.iter().zip(&plan.lists) {
         fnv1a(&mut h, &s.name);
         for w in &l.words {
@@ -304,5 +311,23 @@ mod tests {
         assert_eq!(job(JobKind::Copies, 0, "u", State::Todo, Some(vec!["a", "b"])).left(7), 2);
         assert_eq!(job(JobKind::Folder, 0, "u", State::Part(vec![1]), None).left(7), 1);
         assert_eq!(job(JobKind::Folder, 0, "u", State::Done, None).to_job(), None);
+    }
+
+    /// A saved scan must not carry on against another server: with --vhost the address in
+    /// -u is not part of the URL that is hashed.
+    #[test]
+    fn the_server_behind_a_vhost_scan_is_part_of_the_plan_id() {
+        use clap::Parser;
+        let d = tempfile::tempdir().unwrap();
+        let words = d.path().join("w.txt");
+        fs::write(&words, "a\nb\n").unwrap();
+        let id = |server: &str, domain: &str| {
+            let args = crate::cli::Args::try_parse_from(["fuzztally", "-u", server, "--vhost", domain, "-w", words.to_str().unwrap()]).unwrap();
+            plan_id(&crate::prepare::prepare(&args).unwrap(), "")
+        };
+        let base = id("http://127.0.0.1:8080/", "site.test");
+        assert_eq!(base, id("http://127.0.0.1:8080/", "site.test"));
+        assert_ne!(base, id("http://127.0.0.2:8080/", "site.test"), "another server");
+        assert_ne!(base, id("http://127.0.0.1:8080/", "other.test"), "another domain");
     }
 }

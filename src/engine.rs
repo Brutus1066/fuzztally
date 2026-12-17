@@ -302,6 +302,19 @@ fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
             v.push(p.to_string());
         }
     }
+    // The host name, whole: a page often repeats it, and with --vhost it ends in the same
+    // domain for every word, so a word such as `test` for `test.site.test` must be cut out
+    // together with the name, not on its own in both places.
+    if let Some((_, rest)) = req.url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+        v.push(authority.to_string());
+        if let Some((host, port)) = authority.rsplit_once(':')
+            && port.bytes().all(|b| b.is_ascii_digit())
+        {
+            v.push(host.to_string());
+        }
+    }
     v.extend(words.iter().cloned());
     v
 }
@@ -1197,7 +1210,7 @@ mod tests {
         let r = Request { method: "GET".into(), url: "https://h.test/api/js?x=1".into(), headers: vec![], body: None };
         assert_eq!(
             strip_list(&r, &["js".into()]),
-            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "js"]
+            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "h.test", "js"]
         );
     }
 

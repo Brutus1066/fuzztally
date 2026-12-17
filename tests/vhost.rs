@@ -176,3 +176,24 @@ fn options_that_would_send_requests_elsewhere_are_refused() {
     assert!(text.contains("sets the Host header itself"), "{text}");
     assert!(s.seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_word_that_is_part_of_the_domain_is_not_a_site() {
+    // the default site repeats the host it was asked for, so `test` appears twice in its
+    // page for `test.site.test`; cutting the word out of both places must not look like a
+    // find. (A word that is also ordinary text of the page, such as `site` in "There is no
+    // site called ...", is a separate problem of word stripping, in every kind of scan.)
+    let s = start(false, Routes::ByHost);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("names.txt"), "admin\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n").unwrap();
+    let url = format!("http://127.0.0.1:{}/", s.port);
+    let out = Command::new(env!("CARGO_BIN_EXE_fuzztally"))
+        .current_dir(dir.path())
+        .args(["-u", &url, "--vhost", "site.test", "-w", "names.txt", "-o", "out.json", "-q"])
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("out.json")).unwrap()).unwrap();
+    let mut urls: Vec<String> = doc["results"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap().to_string()).collect();
+    urls.sort();
+    assert_eq!(urls, hidden("http", s.port), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
