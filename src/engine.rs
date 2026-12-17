@@ -14,7 +14,7 @@
 //!   keeps refusing, the scan stops and says so.
 
 use crate::challenge;
-use crate::cluster::Clusters;
+use crate::cluster::{Cluster, Clusters};
 use crate::cookies::Jar;
 use crate::fingerprint::{Fingerprint, Response, distance};
 use crate::insight::{self, Facts, Meta};
@@ -317,6 +317,20 @@ fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
     }
     v.extend(words.iter().cloned());
     v
+}
+
+/// The reply to random `probe` words as it would read for `words`: each random word that
+/// the reply shows is replaced by the word in the same place. Random words are letters and
+/// digits (with the word's extension or slash), so no other text of the reply can change.
+fn with_words(r: &Response, probe: &[String], words: &[String]) -> Response {
+    let mut out = r.clone();
+    for (p, w) in probe.iter().zip(words) {
+        if p != w {
+            out.body = out.body.replace(p.as_str(), w);
+            out.location = out.location.map(|l| l.replace(p.as_str(), w));
+        }
+    }
+    out
 }
 
 fn refs(v: &[String]) -> Vec<&str> {
@@ -850,14 +864,27 @@ impl Engine {
         let probe_request = self.build(&probe);
         let probe_strip = strip_list(&probe_request, &probe);
         let (again, random) = tokio::join!(self.fetch_retry(&request), self.fetch_retry(&probe_request));
-        if let Ok(r) = random {
-            let pfp = Fingerprint::of(&r, &refs(&probe_strip));
+        if let Ok(r) = &random {
+            let pfp = Fingerprint::of(r, &refs(&probe_strip));
             if self.find(&pfp).is_none() {
                 self.learn(&pfp, "confirmation", &key);
             }
         }
         if let Some(cluster) = self.find(&fp) {
             return done(Outcome::NotFound { cluster }, Some(fp));
+        }
+        // The word may also be ordinary text of the not-found page ("no page called X on
+        // this server", for the word `server`). Cutting the word out then cuts that text
+        // too, and the reply stops looking like the random word's. So the random word's
+        // reply is also compared with the word put where the random word was: if they
+        // match, this reply is the not-found page showing the word.
+        if let Ok(r) = &random
+            && let Some(cluster) = self.find(&Fingerprint::of(r, &refs(&probe_strip)))
+        {
+            let shown = Fingerprint::of(&with_words(r, &probe, &words), &refs(&strip));
+            if Cluster::new(cluster, &shown, "confirmation", false).matches(&fp) {
+                return done(Outcome::NotFound { cluster }, Some(fp));
+            }
         }
 
         let mut facts = insight::read(&request.url, first.status, &first.content_type, &first.meta, &first.body);
