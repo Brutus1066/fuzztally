@@ -168,7 +168,7 @@ fn options_that_would_send_requests_elsewhere_are_refused() {
     let s = start(false, Routes::ByHost);
     // --raw-path does its own DNS lookup and --params builds its own requests: neither would reach
     // the server named by -u under the virtual host's name
-    for extra in [["-e", "php"], ["--proxy", "http://127.0.0.1:9"], ["--replay-proxy", "http://127.0.0.1:9"], ["--raw-path", "--raw-path"], ["--params", "--params"]] {
+    for extra in [["-e", "php"], ["--proxy", "http://127.0.0.1:9"], ["--replay-proxy", "http://127.0.0.1:9"], ["--raw-path", "-q"], ["--params", "-q"]] {
         let (code, _, text) = scan(&s, "http", &extra);
         assert_ne!(code, 0, "{text}");
         assert!(text.contains("cannot be used with"), "{text}");
