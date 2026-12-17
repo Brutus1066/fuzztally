@@ -185,7 +185,7 @@ fn a_word_that_is_part_of_the_domain_is_not_a_site() {
     // site called ...", is a separate problem of word stripping, in every kind of scan.)
     let s = start(false, Routes::ByHost);
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("names.txt"), "admin\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n").unwrap();
+    std::fs::write(dir.path().join("names.txt"), "admin\nsite\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n").unwrap();
     let url = format!("http://127.0.0.1:{}/", s.port);
     let out = Command::new(env!("CARGO_BIN_EXE_fuzztally"))
         .current_dir(dir.path())
