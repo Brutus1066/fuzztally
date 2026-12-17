@@ -1176,6 +1176,7 @@ impl Prober {
             total: 0,
             warnings: vec![],
             targets: vec![],
+            connect: None,
         };
         let rate = opts.rate;
         let prober = Prober {
