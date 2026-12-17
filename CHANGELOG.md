@@ -9,6 +9,7 @@
 - Live hits: on a terminal, each hit is printed as soon as it has been confirmed, not only when its folder is done; a hit that is later explained by a learned page is withdrawn. `--no-live` turns it off.
 - Fixed: a word that is also ordinary text of the not-found page ("There is no page called X on this server": `page`, `server`, `called`) was reported as found, because cutting the word out of the reply also cut it out of that text. The reply to the random probe is now compared with the word put in the random word's place, also in capitals. Reproduces in every kind of scan of 0.6.0.
 - Fixed (`--vhost`): a resumed scan checks the server and domain, and a word that is part of the domain is not a site.
+- Fixed: with no `--rate`, every request still went through the timer, even when it was due at once; on Windows that waits for the next timer tick (about 15 ms). 20,000 words against a local server at 20 threads: 12.4 s before, 1.9 s after.
 
 ## 0.6.0
 

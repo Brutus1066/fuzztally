@@ -183,8 +183,7 @@ fn options_that_would_send_requests_elsewhere_are_refused() {
 fn a_word_that_is_part_of_the_domain_is_not_a_site() {
     // the default site repeats the host it was asked for, so `test` appears twice in its
     // page for `test.site.test`; cutting the word out of both places must not look like a
-    // find. (A word that is also ordinary text of the page, such as `site` in "There is no
-    // site called ...", is a separate problem of word stripping, in every kind of scan.)
+    // find
     let s = start(false, Routes::ByHost);
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("names.txt"), "admin\nsite\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n").unwrap();

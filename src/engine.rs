@@ -445,7 +445,11 @@ impl Gate {
             s.next = start + s.gap.max(s.min_gap);
             start
         };
-        tokio::time::sleep_until(slot.into()).await;
+        // a slot that is already due is not waited for: even a zero wait goes through the
+        // timer, which on some systems (Windows) wakes up only at its next tick
+        if slot > Instant::now() {
+            tokio::time::sleep_until(slot.into()).await;
+        }
     }
 
     fn ok(&self) {
@@ -1409,6 +1413,35 @@ pub fn scan_blocking(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gate_with_no_rate_never_waits_on_a_timer() {
+        // On Windows even a sleep that is already due waits for the next timer tick, about
+        // 15 ms, for every request. A runtime without timers fails the moment anything
+        // sleeps, so a due slot must not.
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let gate = Gate::new(None);
+            for _ in 0..100 {
+                gate.wait().await;
+            }
+        });
+    }
+
+    #[test]
+    fn a_gate_with_a_rate_still_spaces_requests() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let took = rt.block_on(async {
+            let gate = Gate::new(Some(100.0));
+            let start = Instant::now();
+            for _ in 0..11 {
+                gate.wait().await;
+            }
+            start.elapsed()
+        });
+        // 11 requests at 100 a second: the last one goes 100 ms after the first
+        assert!(took >= Duration::from_millis(95), "{took:?}");
+    }
+
     use super::*;
 
     #[test]
