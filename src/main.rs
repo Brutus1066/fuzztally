@@ -99,19 +99,22 @@ struct Live {
     /// Told apart by the words, not the URL: with the word in the body or a header every
     /// request has the same URL.
     announced: Mutex<Vec<(Vec<String>, String)>>,
+    /// The marker is in the URL, so the URL says which word it was.
+    url_has_marker: bool,
 }
 
-/// Where a hit is: its URL, and the words when they are not already in it.
-fn where_of(r: &fuzztally::engine::WordResult) -> String {
+/// Where a hit is: its URL, and the words unless the URL itself carries the marker (a word that
+/// merely appears inside a URL says nothing about which request it was).
+fn where_of(r: &fuzztally::engine::WordResult, url_has_marker: bool) -> String {
     let url = plain(&r.request.url);
-    if r.words.iter().all(|w| r.request.url.contains(w.as_str())) { url } else { format!("{url}  [{}]", plain(&r.words.join(" "))) }
+    if url_has_marker { url } else { format!("{url}  [{}]", plain(&r.words.join(" "))) }
 }
 
 impl Live {
     fn announce(&self, status: &StatusLine, r: &fuzztally::engine::WordResult, h: &fuzztally::engine::Hit) {
-        self.announced.lock().unwrap().push((r.words.clone(), where_of(r)));
+        self.announced.lock().unwrap().push((r.words.clone(), where_of(r, self.url_has_marker)));
         status.clear();
-        eprintln!("{}", live_line(&where_of(r), h));
+        eprintln!("{}", live_line(&where_of(r, self.url_has_marker), h));
     }
 
     /// The folder is done and its table printed: says so for every announced hit that
@@ -465,7 +468,8 @@ fn main() -> ExitCode {
     };
     // Hits are printed as they are confirmed, on a terminal only: with the output
     // redirected, the table at the end of each folder is all there is.
-    let live = (status.is_some() && !args.no_live).then(|| Arc::new(Live::default()));
+    let url_has_marker = plan.connect.is_none() && plan.specs.iter().any(|s| plan.template.url.contains(&s.name));
+    let live = (status.is_some() && !args.no_live).then(|| Arc::new(Live { url_has_marker, ..Live::default() }));
     let opts = match (&live, &status) {
         (Some(live), Some(status)) => {
             let (live, status, filter) = (live.clone(), status.clone(), filter.clone());
@@ -605,7 +609,6 @@ fn main() -> ExitCode {
     });
 
     let target = plan.template.url.clone();
-    let url_has_marker = plan.connect.is_none() && plan.specs.iter().any(|s| target.contains(&s.name));
     let show_headers = recursion.is_some() || args.backups || args.crawl || plan.targets.len() > 1;
     let ticker = status.as_ref().map(|s| s.start());
     let mut on_folder = |f: &FolderReport| {
@@ -891,14 +894,22 @@ mod tests {
 
     #[test]
     fn a_hit_is_told_apart_by_its_word_when_the_url_is_the_same() {
-        let a = where_of(&result("http://h.test/login", &["admin"]));
-        let b = where_of(&result("http://h.test/login", &["root"]));
+        let a = where_of(&result("http://h.test/login", &["admin"]), false);
+        let b = where_of(&result("http://h.test/login", &["root"]), false);
         assert_ne!(a, b);
         assert!(a.ends_with("[admin]") && b.ends_with("[root]"), "{a} / {b}");
     }
 
     #[test]
-    fn a_word_that_is_in_the_url_is_not_repeated() {
-        assert_eq!(where_of(&result("http://h.test/admin", &["admin"])), "http://h.test/admin");
+    fn a_word_that_only_happens_to_be_inside_the_url_is_still_shown() {
+        // the word is in the body; "login" and "test" are both parts of the URL
+        let a = where_of(&result("http://h.test/login", &["login"]), false);
+        let b = where_of(&result("http://h.test/login", &["test"]), false);
+        assert_ne!(a, b, "{a}");
+    }
+
+    #[test]
+    fn a_word_that_is_in_the_url_template_is_not_repeated() {
+        assert_eq!(where_of(&result("http://h.test/admin", &["admin"]), true), "http://h.test/admin");
     }
 }
