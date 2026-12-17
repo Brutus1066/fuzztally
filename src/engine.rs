@@ -569,7 +569,8 @@ impl Engine {
     async fn receive_raw(&self, req: &Request) -> Result<Response, String> {
         let sent = Instant::now();
         let target = crate::rawsend::split(&req.url)?;
-        let host = format!("{}:{}", target.host.to_ascii_lowercase(), target.port);
+        // the same key host_key() makes, so cookies are shared with the normal client
+        let host = format!("{}:{}", target.authority_host(), target.port);
         let reply = crate::rawsend::send(
             req,
             &target,

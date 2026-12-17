@@ -32,6 +32,14 @@ pub struct Target {
     pub path: String,
 }
 
+impl Target {
+    /// The host as `reqwest::Url::host_str` writes it: lower case, IPv6 in brackets.
+    pub fn authority_host(&self) -> String {
+        let h = self.host.to_ascii_lowercase();
+        if h.contains(':') { format!("[{h}]") } else { h }
+    }
+}
+
 /// What came back.
 #[derive(Debug)]
 pub struct RawReply {
@@ -332,6 +340,8 @@ mod tests {
         let t = split("https://u:p@H.test/x").unwrap();
         assert_eq!((t.tls, t.port, t.authority.as_str()), (true, 443, "H.test"));
         assert_eq!(split("http://[::1]:9/").unwrap().authority, "[::1]:9");
+        assert_eq!(split("http://[::1]:9/").unwrap().authority_host(), "[::1]");
+        assert_eq!(split("http://H.Test/").unwrap().authority_host(), "h.test");
         assert_eq!(split("http://h.test?q=1").unwrap().path, "/?q=1");
         assert!(split("ftp://h.test/").is_err());
         assert!(split("http:///x").is_err());
