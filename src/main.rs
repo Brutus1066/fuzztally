@@ -381,11 +381,15 @@ fn main() -> ExitCode {
         follow_redirects: args.follow_redirects,
         jar: args.keep_cookies.then(|| Arc::new(fuzztally::cookies::Jar::new())),
         ask_options: args.options,
+        raw_path: args.raw_path,
         progress: Some(progress.clone()),
         ..Options::default()
     };
     // scripts and source maps are large, and --crawl reads them
     let opts = if args.crawl { Options { max_body: 4 << 20, ..opts } } else { opts };
+    if args.raw_path && args.proxy.is_some() {
+        return fail("--raw-path cannot be used with --proxy: the words it sends as written do not go through a proxy");
+    }
     // a bad proxy is an error before anything is sent
     if let Err(e) = engine::build_client(&opts, opts.proxy.as_deref()) {
         return fail(e);

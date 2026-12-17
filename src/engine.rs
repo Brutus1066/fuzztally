@@ -72,6 +72,9 @@ pub struct Options {
     pub jar: Option<Arc<Jar>>,
     /// Ask each hit which methods it allows, with an OPTIONS request.
     pub ask_options: bool,
+    /// Send words the URL parser would change (`../x`, `%2e%2e/x`, `a#b`, `a\b`) as written,
+    /// through the small sender in `rawsend`.
+    pub raw_path: bool,
     /// Counters for a status line. Shared by every job of a run.
     pub progress: Option<Arc<Progress>>,
 }
@@ -113,6 +116,7 @@ impl Default for Options {
             max_challenged: 8,
             jar: None,
             ask_options: false,
+            raw_path: false,
             progress: None,
         }
     }
@@ -330,6 +334,22 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
 
 const CHALLENGE_ADVICE: &str = "fuzztally does not solve challenges. If you are allowed to test this site: open it in a browser, then pass that browser's cf_clearance cookie and its User-Agent with --cookie 'cf_clearance=...' -A '...' (the clearance only works with the same User-Agent and IP address), or ask the site's owner to allow this client, or lower --rate.";
 
+/// The request with the cookie header the jar worked out in place of its own.
+fn with_cookie(req: &Request, cookie: Option<&str>) -> Request {
+    let mut r = req.clone();
+    if let Some(c) = cookie {
+        r.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+        r.headers.push(("Cookie".into(), c.to_string()));
+    }
+    r
+}
+
+/// A reply's body: still to be read from the network, or already read.
+enum Body {
+    Net(reqwest::Response),
+    Done(Vec<u8>),
+}
+
 /// Cookies are kept per host and port.
 fn host_key(u: &reqwest::Url) -> String {
     format!("{}:{}", u.host_str().unwrap_or(""), u.port_or_known_default().unwrap_or(0))
@@ -495,6 +515,7 @@ impl Engine {
             }
             b = b.header(k, v);
         }
+        let cookie_header = cookie.clone();
         if let Some(c) = cookie {
             b = b.header("Cookie", c);
         }
@@ -510,7 +531,11 @@ impl Engine {
         if let Some(p) = &self.opts.progress {
             p.requests.fetch_add(1, Ordering::Relaxed);
         }
-        let result = self.receive(b).await;
+        let result = if self.opts.raw_path && crate::rawsend::needs_raw(&req.url) {
+            self.receive_raw(&with_cookie(req, cookie_header.as_deref())).await
+        } else {
+            self.receive(b).await
+        };
         if let Err(e) = &result {
             *self.last_error.lock().unwrap() = Some(e.clone());
         }
@@ -526,49 +551,78 @@ impl Engine {
             }
             (_, Err(e)) => return Err(describe(&e)),
         };
-        let mut resp = b.await.map_err(|e| describe(&e))?;
+        let resp = b.await.map_err(|e| describe(&e))?;
         let status = resp.status().as_u16();
         // With --follow-redirects the reply is the page the redirects ended on; where that
         // is stands in the redirect field, so it is shown and compared like a Location.
         let landed = (resp.url() != &asked).then(|| resp.url().to_string());
-        let header = |name| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let retry_after = header(reqwest::header::RETRY_AFTER)
+        let host = host_key(resp.url());
+        let headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .collect();
+        self.conclude(sent, status, headers, landed, host, Body::Net(resp)).await
+    }
+
+    /// A request whose path must reach the server as written (see `rawsend`).
+    async fn receive_raw(&self, req: &Request) -> Result<Response, String> {
+        let sent = Instant::now();
+        let target = crate::rawsend::split(&req.url)?;
+        let host = format!("{}:{}", target.host.to_ascii_lowercase(), target.port);
+        let reply = crate::rawsend::send(
+            req,
+            &target,
+            self.opts.insecure,
+            self.opts.timeout,
+            self.opts.max_body,
+            concat!("fuzztally/", env!("CARGO_PKG_VERSION")),
+        )
+        .await?;
+        let headers = reply.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
+        self.conclude(sent, reply.status, headers, None, host, Body::Done(reply.body)).await
+    }
+
+    /// What is done with every reply, however it arrived: its facts, cookies, Cloudflare
+    /// challenges, refusals, and the body.
+    async fn conclude(
+        &self,
+        sent: Instant,
+        status: u16,
+        headers: Vec<(String, String)>,
+        landed: Option<String>,
+        host: String,
+        mut resp: Body,
+    ) -> Result<Response, String> {
+        let header = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+        let retry_after = header("retry-after")
             // the IETF draft header, also in seconds; large numbers would be a clock time
-            .or_else(|| header(reqwest::header::HeaderName::from_static("ratelimit-reset")))
+            .or_else(|| header("ratelimit-reset"))
             .and_then(|v| v.trim().parse::<u64>().ok().filter(|s| *s <= 3600))
             .map(Duration::from_secs);
-        let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
-        let location = landed.or_else(|| header(reqwest::header::LOCATION));
-        let server = header(reqwest::header::SERVER);
+        let content_type = header("content-type").unwrap_or_default();
+        let location = landed.or_else(|| header("location"));
+        let server = header("server");
+        let set_cookies: Vec<&str> =
+            headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str()).collect();
         let meta = Meta {
             server: server.clone(),
-            powered_by: header(reqwest::header::HeaderName::from_static("x-powered-by")),
-            generator: header(reqwest::header::HeaderName::from_static("x-generator")),
-            www_authenticate: header(reqwest::header::WWW_AUTHENTICATE),
-            allow: header(reqwest::header::ALLOW),
-            cookies: resp
-                .headers()
-                .get_all(reqwest::header::SET_COOKIE)
-                .iter()
-                .filter_map(|v| v.to_str().ok()?.split_once('=').map(|(n, _)| n.trim().to_string()))
-                .collect(),
-            all: resp
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-                .collect(),
+            powered_by: header("x-powered-by"),
+            generator: header("x-generator"),
+            www_authenticate: header("www-authenticate"),
+            allow: header("allow"),
+            cookies: set_cookies.iter().filter_map(|v| v.split_once('=').map(|(n, _)| n.trim().to_string())).collect(),
+            all: headers.clone(),
         };
-        let mitigated = header(reqwest::header::HeaderName::from_static("cf-mitigated"));
+        let mitigated = header("cf-mitigated");
         if let Some(jar) = &self.opts.jar {
-            let set: Vec<&str> =
-                resp.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).collect();
-            jar.store(&host_key(resp.url()), set);
+            jar.store(&host, set_cookies.clone());
         }
         // A reply from Cloudflare's protection layer is read first: if it is a challenge
         // or block page it is not an answer from the site, whatever its status.
         let mut early = None;
         if mitigated.is_some() || (challenge::from_cloudflare(server.as_deref()) && matches!(status, 403 | 503)) {
-            let bytes = self.read_body(&mut resp).await?;
+            let bytes = self.read_any(&mut resp).await?;
             let text = String::from_utf8_lossy(&bytes);
             if let Some(kind) = challenge::detect(status, server.as_deref(), mitigated.as_deref(), &text) {
                 return Err(self.challenged(kind, status));
@@ -586,7 +640,7 @@ impl Engine {
         }
         let body = match early {
             Some(b) => b,
-            None => self.read_body(&mut resp).await?,
+            None => self.read_any(&mut resp).await?,
         };
         self.gate.ok();
         self.challenge_streak.store(0, Ordering::Relaxed);
@@ -599,6 +653,13 @@ impl Engine {
             elapsed_ms: sent.elapsed().as_millis() as u64,
             meta,
         })
+    }
+
+    async fn read_any(&self, body: &mut Body) -> Result<Vec<u8>, String> {
+        match body {
+            Body::Net(r) => self.read_body(r).await,
+            Body::Done(b) => Ok(std::mem::take(b)),
+        }
     }
 
     /// The body, up to the size limit.
@@ -991,6 +1052,11 @@ pub async fn replay(requests: &[Request], opts: &Options, proxy: &str) -> Result
     // --rate covers the replay too
     let gate = Gate::new(opts.rate);
     for req in requests {
+        // A path that needs the raw sender cannot go through the client without changing.
+        if opts.raw_path && crate::rawsend::needs_raw(&req.url) {
+            failed.push((req.url.clone(), "sent as written, which a replay proxy cannot do".into()));
+            continue;
+        }
         gate.wait().await;
         let method = match reqwest::Method::from_bytes(req.method.as_bytes()) {
             Ok(m) => m,

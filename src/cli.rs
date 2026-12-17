@@ -198,6 +198,10 @@ pub struct Args {
     #[arg(long, value_name = "URL")]
     pub replay_proxy: Option<String>,
 
+    /// Send words the URL parser would change (../x, %2e%2e/x, a#b, a\b) exactly as written, with fuzztally's own HTTP/1.1 sender (no proxy, no redirects)
+    #[arg(long)]
+    pub raw_path: bool,
+
     /// Accept any TLS certificate, as an intercepting proxy needs
     #[arg(short = 'k', long)]
     pub insecure: bool,

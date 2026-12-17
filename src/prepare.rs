@@ -268,7 +268,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         }
         lists.push(l);
     }
-    let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode);
+    let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode, args.raw_path);
     warnings.extend(cleaned.notes());
     if let Some(i) = lists.iter().position(|l| l.words.is_empty()) {
         return Err(format!("wordlist '{}' has no words that can be sent", specs[i].path).into());
@@ -342,6 +342,8 @@ pub struct Cleaned {
     pub merged: usize,
     /// Words that would not reach the server as written: (list path, word).
     pub unsendable: Vec<(String, String)>,
+    /// With `--raw-path`: words the URL parser would change, sent as written instead.
+    pub raw_sent: Vec<(String, String)>,
 }
 
 impl Cleaned {
@@ -359,6 +361,16 @@ impl Cleaned {
                 ));
             }
             out.push(n);
+        }
+        if !self.raw_sent.is_empty() {
+            let shown: Vec<String> = self.raw_sent.iter().take(10).map(|(_, w)| format!("'{w}'")).collect();
+            let more = self.raw_sent.len().saturating_sub(10);
+            out.push(format!(
+                "--raw-path: {} sent exactly as written by fuzztally's own sender (no proxy, no redirects, one connection each): {}{}",
+                if self.raw_sent.len() == 1 { "1 word is".to_string() } else { format!("{} words are", self.raw_sent.len()) },
+                shown.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
         }
         if !self.unsendable.is_empty() {
             let shown: Vec<String> = self.unsendable.iter().take(10).map(|(_, w)| format!("'{w}'")).collect();
@@ -378,7 +390,9 @@ impl Cleaned {
 /// URL parser would change before sending, so that every reply belongs to the word it is
 /// reported under. In pitchfork mode a word is taken out of every list at once, so the
 /// pairs stay together.
-pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mode: wordlist::Mode) -> Cleaned {
+/// With `raw` (`--raw-path`) those words are kept, because they are sent as written by
+/// `rawsend`, and are listed in `raw_sent` instead.
+pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mode: wordlist::Mode, raw: bool) -> Cleaned {
     let mut c = Cleaned::default();
     let pitchfork = mode == wordlist::Mode::Pitchfork;
     let mut drop_rows = std::collections::BTreeSet::new();
@@ -405,6 +419,11 @@ pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mo
             let mut assign = others.clone();
             assign.push((spec.name.as_str(), w.as_str()));
             if !sent_as_written(&crate::marker::substitute(url, &assign), &w, url, &spec.name) {
+                if raw {
+                    c.raw_sent.push((spec.path.clone(), w.clone()));
+                    kept.push(w);
+                    continue;
+                }
                 c.unsendable.push((spec.path.clone(), w.clone()));
                 if pitchfork {
                     drop_rows.insert(row);
@@ -537,7 +556,7 @@ impl Plan {
     pub fn add_words(&mut self, list: usize, words: &[String]) -> Result<Vec<String>, String> {
         let mut extra = Wordlist { words: words.to_vec(), duplicates_removed: 0 };
         let one = [self.specs[list].clone()];
-        let c = clean_lists(&self.template.url, &one, std::slice::from_mut(&mut extra), wordlist::Mode::Clusterbomb);
+        let c = clean_lists(&self.template.url, &one, std::slice::from_mut(&mut extra), wordlist::Mode::Clusterbomb, false);
         let have: std::collections::HashSet<String> = self.lists[list].words.iter().cloned().collect();
         extra.words.retain(|w| !have.contains(w));
         self.lists[list].words.extend(extra.words);
@@ -610,18 +629,18 @@ mod tests {
     #[test]
     fn lists_lose_the_extra_slash_and_the_unsendable_words() {
         let mut lists = vec![list(&["/admin", "admin", "/", "../x", "//api", "login"])];
-        let c = clean_lists("http://h/TALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb);
+        let c = clean_lists("http://h/TALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb, false);
         assert_eq!(lists[0].words, vec!["admin", "/", "api", "login"]);
         assert_eq!((c.slash_removed, c.merged), (2, 1));
         assert_eq!(c.unsendable, vec![("TALLY.txt".to_string(), "../x".to_string())]);
         assert_eq!(c.notes().len(), 2);
         // no slash before the marker: the word is kept whole
         let mut lists = vec![list(&["/admin"])];
-        let c = clean_lists("http://h/aTALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb);
+        let c = clean_lists("http://h/aTALLY", &[spec("TALLY")], &mut lists, wordlist::Mode::Clusterbomb, false);
         assert_eq!((lists[0].words[0].as_str(), c.slash_removed), ("/admin", 0));
         // a marker that is not in the URL is not touched
         let mut lists = vec![list(&["../x"]), list(&["a"])];
-        let c = clean_lists("http://h/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Clusterbomb);
+        let c = clean_lists("http://h/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Clusterbomb, false);
         assert_eq!(lists[0].words, vec!["../x"]);
         assert!(c.unsendable.is_empty());
     }
@@ -629,7 +648,7 @@ mod tests {
     #[test]
     fn pitchfork_drops_a_pair_together() {
         let mut lists = vec![list(&["a", "../b", "c"]), list(&["1", "2", "3"])];
-        let c = clean_lists("http://h/A/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Pitchfork);
+        let c = clean_lists("http://h/A/B", &[spec("A"), spec("B")], &mut lists, wordlist::Mode::Pitchfork, false);
         assert_eq!(lists[0].words, vec!["a", "c"]);
         assert_eq!(lists[1].words, vec!["1", "3"]);
         assert_eq!(c.unsendable.len(), 1);
@@ -647,5 +666,23 @@ mod tests {
             with_extensions(&w, &e),
             vec!["index", "index.php", "index.bak", "admin/", "index.php.php", "index.php.bak"]
         );
+    }
+
+    /// Every word the URL parser would change must be one the raw sender is used for, or
+    /// `--raw-path` would keep it and then send it the normal way, under the wrong path.
+    #[test]
+    fn needs_raw_covers_every_word_the_parser_changes() {
+        let words = [
+            "../x", "./x", "..", ".", "%2e%2e/x", "%2E%2e/x", "%2e/x", ".%2e/x", "a/../b", "a/./b", "a#b", "#", "a\\b", "\\x",
+            "a\tb", "a\nb", "a b", "a%20b", "a?b=1", "a..b", ".hidden", "...", "a/.../b", "%252e%252e/x", "é", "a%2fb",
+        ];
+        for w in words {
+            for url in ["http://h/f/TALLY", "http://h/TALLY/z", "http://h/f/TALLY?q=1"] {
+                let built = url.replace("TALLY", w);
+                if !sent_as_written(&built, w, url, "TALLY") {
+                    assert!(crate::rawsend::needs_raw(&built), "'{w}' in {url} is changed by the parser but not sent raw");
+                }
+            }
+        }
     }
 }

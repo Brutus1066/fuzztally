@@ -54,7 +54,7 @@ fuzztally -u https://site.test/TALLY -w Discovery/Web-Content/raft-small-words.t
 
 A relative path not found in the current folder is looked for in `SECLISTS` (set it to the folder SecLists is in), `/usr/share/seclists`, `/usr/share/wordlists/seclists`, `/opt/SecLists`, `~/SecLists`, then `/usr/share/wordlists`. A note says which file was read.
 
-Every word is sent as written. A word that starts with `/` right after a `/` in the URL loses the extra `/`. A word the URL parser would change before sending (a `.` or `..` part, also written `%2e`, a `#`, a `\` or a tab) is not sent, and a note names it, because the reply would belong to another path. Spaces and the like are percent-encoded, which does not change the path.
+Every word is sent as written. A word that starts with `/` right after a `/` in the URL loses the extra `/`. A word the URL parser would change before sending (a `.` or `..` part, also written `%2e`, a `#`, a `\` or a tab) is not sent, and a note names it, because the reply would belong to another path. With `--raw-path` such words are sent after all, exactly as written, by fuzztally's own small HTTP/1.1 sender (see below). Spaces and the like are percent-encoded, which does not change the path.
 
 Several wordlists get a name each, and you choose how they combine:
 
@@ -73,6 +73,7 @@ Other things you can do:
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
 | `--crawl` | follow what found pages, scripts, source maps and API descriptions name (see below) |
+| `--raw-path` | send words the URL parser would change (`../x`, `%2e%2e/x`, `a#b`, `a\b`) exactly as written; no proxy, no redirects for those requests |
 | `--options` | ask each hit which methods it allows, with one `OPTIONS` request |
 | `--brief` | print one short, ranked JSON report, made for programs and AI agents |
 | `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
@@ -189,7 +190,7 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 - There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
 - Hits are printed when each folder is finished, not one by one: every hit is asked for again after its batch passes the drift check, and only then is it known to be real. The status line counts them as they pass.
 - Several targets must have the same path after the host. `--rate` and `--delay` apply to the whole run, one target after another, not to each target separately.
-- Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. They are named and left out, never sent changed.
+- Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. Without `--raw-path` they are named and left out, never sent changed. With `--raw-path` they go through a small sender of our own that writes the path into the request line as given: HTTP/1.1, one connection per request, no compression, no proxy (`--raw-path` with `--proxy` is refused) and no redirect following; HTTPS uses the system's trusted certificates, or any with `-k`. Only the requests that need it use that sender. Use it only on sites you may test.
 
 ## Licence
 
