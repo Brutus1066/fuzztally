@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.8.0 "why", in testing on the `why-0.8` branch)
+## 0.8.0
 
 - Unfinished words now say why: `unfinished_causes` (blocked, rate limited, timed out, connection trouble, target changed, scan stopped, unstable, not tried), in the summary line (`unfinished: 20 words (80% blocked, ...)`), in `-o` JSON and in `--brief`.
 - `--brief` and JSON carry `suggested_next`: what the person running the scan could do, from the causes. Advice never helps get past a block: for blocked words it is to ask the site's owner to allow the scan.
