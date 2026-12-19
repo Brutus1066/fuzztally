@@ -120,6 +120,23 @@ Read from the reply that was already received, so it costs no requests:
 
 The table shows the tags; JSON output has all of it, with a priority of `high`, `medium` or `low`. A tag is a lead to check, not a proven vulnerability.
 
+## Checking your own site for files that should not be there
+
+`-e` tries every word with any extensions you give it, and `--backups` looks for old copies of every page it finds, so fuzztally can look for any type of file, not only pages. For your own site:
+
+```
+fuzztally -u https://your-site/TALLY -w words.txt -e php,js,json,env,bak,old,orig,sql,zip,tar.gz,log,txt,map --backups --explain
+```
+
+Each hit is tagged by what it is. Three tags tell you the site is giving away or hiding something that matters:
+
+- `php-source`: a reply contains raw `<?php`, so PHP code came back as text instead of running. This is high priority.
+- `node-source`: a reply shows two or more signs of server-side Node code (`require('express')`, `app.listen(`, `process.env.` and the like). Medium priority, since client bundles can show one.
+- `possible-webshell`: the page names itself like a well-known web shell. High priority: if it is on your site, someone else is already using it, so check how it got there.
+
+fuzztally only reports what a request returns. It cannot see a shell that has a name nobody guesses, or one that answers only to a secret; for that, compare the site's files with a clean copy.
+Only use it on sites you own or may test.
+
 ## Following what the site names
 
 ```

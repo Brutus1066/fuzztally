@@ -78,6 +78,28 @@ static SOURCE_MAP: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*//[#@]\s*sour
 static ENV_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z][A-Z0-9_]{2,}=.*$"));
 static ENV_SECRET: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z0-9_]*(?:KEY|SECRET|PASS|TOKEN|DATABASE_URL|DB_)[A-Z0-9_]*=.+$"));
 
+/// Names a planted web shell gives itself on its own page. Finding one on your own site
+/// means someone else is already using it. Compared with the lower-cased body.
+const WEBSHELL_MARKS: &[&str] = &["c99shell", "r57shell", "b374k", "p0wny@shell", "wso shell", "indoxploit", "webshell by "];
+
+static NODE_SERVER_MODULE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#"\brequire\(\s*['"](?:child_process|fs|express|mongoose|mysql2?|pg|http|https|net|crypto)['"]\s*\)"#)
+});
+
+/// How many different signs of server-side Node code a body shows. Client bundles rarely
+/// have two of these; a server file served by mistake has several.
+fn node_signs(body: &str) -> usize {
+    [
+        NODE_SERVER_MODULE.is_match(body),
+        body.contains("app.listen("),
+        body.contains("process.env."),
+        body.contains("express()"),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count()
+}
+
 /// (tag, pattern) for secrets. The match itself is never kept.
 static SECRETS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
@@ -123,10 +145,11 @@ const MARKS: &[(&str, &str)] = &[
 const HIGH: &[&str] = &[
     "private-key", "aws-key", "google-api-key", "github-token", "stripe-secret-key", "slack-token", "password-in-page",
     "env-file", "git-repository", "database-dump", "database-file", "phpinfo", "directory-listing",
+    "php-source", "possible-webshell",
 ];
 const MEDIUM: &[&str] = &[
     "jwt", "stack-trace", "debug-page", "server-status", "api-description", "api-docs", "graphql", "login-form",
-    "upload-form", "auth-required", "archive", "source-map",
+    "upload-form", "auth-required", "archive", "source-map", "node-source",
 ];
 
 /// 3 high, 2 medium, 1 low. From the tags, and from the status when no tag says more.
@@ -375,6 +398,16 @@ pub fn read(url: &str, status: u16, content_type: &str, meta: &Meta, body: &str)
     if body.starts_with("PK\u{3}\u{4}") || kind == "application/zip" || kind == "application/gzip" || kind == "application/x-tar" {
         tags.insert("archive");
     }
+    // Server code that came back as text instead of running: the site's own source.
+    if lower.contains("<?php") {
+        tags.insert("php-source");
+    }
+    if node_signs(body) >= 2 {
+        tags.insert("node-source");
+    }
+    if WEBSHELL_MARKS.iter().any(|m| lower.contains(m)) {
+        tags.insert("possible-webshell");
+    }
     if url.ends_with(".map") && body.contains("\"sources\"") && body.contains("\"mappings\"") {
         tags.insert("source-map");
     }
@@ -420,6 +453,35 @@ pub fn allow_list(header: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn text(url: &str, body: &str) -> Facts {
+        read(url, 200, "text/plain", &Meta::default(), body)
+    }
+
+    #[test]
+    fn php_source_served_as_text_is_high_priority() {
+        let f = text("https://h.test/config.php", "<?php\n$db = 'x';\n");
+        assert_eq!(f.tags, vec!["php-source"]);
+        assert_eq!(priority(200, &f), 3);
+        // escaped in a page that only talks about PHP: not source
+        assert!(html("<pre>&lt;?php echo 1; ?&gt;</pre>").tags.is_empty());
+    }
+
+    #[test]
+    fn node_source_needs_two_signs() {
+        let one = text("https://h.test/a.js", "const fs = require('fs');\nfs.readFileSync('x');");
+        assert!(one.tags.is_empty(), "one sign is not enough: a bundle may have it");
+        let two = text("https://h.test/server.js", "const express = require('express');\nconst app = express();\napp.listen(3000);\n");
+        assert_eq!(two.tags, vec!["node-source"]);
+        assert_eq!(priority(200, &two), 2);
+    }
+
+    #[test]
+    fn a_known_web_shell_page_is_tagged() {
+        let f = html("<title>c99shell v2</title><form><input name=cmd></form>");
+        assert_eq!(f.tags, vec!["possible-webshell"]);
+        assert_eq!(priority(200, &f), 3);
+    }
+
     fn html(body: &str) -> Facts {
         read("https://h.test/a/page", 200, "text/html; charset=utf-8", &Meta::default(), body)
     }
@@ -454,7 +516,7 @@ mod tests {
     fn secrets_are_named_by_kind_only() {
         let body = "<?php $db_password = 'hunter2hunter2';\nAKIAABCDEFGHIJKLMNOP\n";
         let f = read("https://h.test/c.bak", 200, "text/plain", &Meta::default(), body);
-        assert_eq!(f.tags, vec!["aws-key", "password-in-page"]);
+        assert_eq!(f.tags, vec!["aws-key", "password-in-page", "php-source"]);
         assert!(!format!("{f:?}").contains("hunter2"));
         assert_eq!(priority(200, &f), 3);
     }

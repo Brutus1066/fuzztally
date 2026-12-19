@@ -6,6 +6,7 @@
 - `--brief` and JSON carry `suggested_next`: what the person running the scan could do, from the causes. Advice never helps get past a block: for blocked words it is to ask the site's owner to allow the scan.
 - A hit that is taken back (the second look matched a known not-found page, or differed, or a not-found page learned later explained it) is kept as `withdrawn` with its reason and the evidence of the first and the later reply, in JSON, `--brief` and `--explain`.
 - `--explain` ends with a calibration line: not-found kinds learned (and retired) and the drift events with their cause. Also in JSON and `--brief` as `calibration`.
+- Three new tags for what a reply gives away: `php-source` (raw `<?php` came back as text, high), `node-source` (two or more signs of server-side Node code, medium) and `possible-webshell` (the page names itself like a well-known web shell, high). README has a section on checking your own site for any type of file with `-e` and `--backups`.
 - Nothing that is sent to the site changes in this release; the new fields only report what was already seen.
 
 ## 0.7.0
