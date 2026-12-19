@@ -13,6 +13,7 @@
 //! - Politeness: 429 and 503 slow everything down and honour Retry-After; if the site
 //!   keeps refusing, the scan stops and says so.
 
+use crate::cause::{self, Cause, Causes};
 use crate::challenge;
 use crate::cluster::{Cluster, Clusters};
 use crate::cookies::Jar;
@@ -181,6 +182,33 @@ pub enum Outcome {
     NotTried,
 }
 
+/// What one reply looked like, kept as evidence. The hash is the SimHash of the reply
+/// with the word cut out, so two replies with the same hash are the same page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub status: u16,
+    pub size: usize,
+    pub words: usize,
+    pub lines: usize,
+    pub hash: u64,
+}
+
+impl Evidence {
+    fn of(fp: &Fingerprint) -> Evidence {
+        Evidence { status: fp.status, size: fp.len, words: fp.words, lines: fp.lines, hash: fp.simhash }
+    }
+}
+
+/// Why a hit was taken back, with what the first reply and the later one looked like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withdrawal {
+    /// `recheck_is_not_found`, `recheck_mismatch` or `later_learned_as_not_found`.
+    pub reason: &'static str,
+    pub first: Evidence,
+    /// The second look, when there was one (a not-found page learned later has none).
+    pub later: Option<Evidence>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WordResult {
     pub index: usize,
@@ -189,7 +217,26 @@ pub struct WordResult {
     pub outcome: Outcome,
     /// Answered only after an end-of-scan retry round.
     pub retried: bool,
+    /// Set when this word was a hit once and was taken back.
+    pub withdrawn: Option<Withdrawal>,
     fingerprint: Option<Fingerprint>,
+}
+
+/// Times the not-found page changed in the middle of the scan, by what was going on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DriftEvents {
+    /// Challenge or block pages were coming back.
+    pub block_page: usize,
+    /// The site was refusing with 429 or 503.
+    pub rate_limit: usize,
+    /// The page changed and nothing above explains it.
+    pub page_changed: usize,
+}
+
+impl DriftEvents {
+    pub fn total(&self) -> usize {
+        self.block_page + self.rate_limit + self.page_changed
+    }
 }
 
 pub struct Report {
@@ -201,6 +248,8 @@ pub struct Report {
     pub challenged: u64,
     /// Set when the scan stopped early, with the reason.
     pub stopped: Option<String>,
+    /// Changes of the not-found page seen between batches.
+    pub drift: DriftEvents,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -237,6 +286,25 @@ impl Report {
         }
         t.kinds = kinds.len();
         t
+    }
+
+    /// Why the words that are not settled are not: one cause for each.
+    pub fn causes(&self) -> Causes {
+        let mut c = Causes::default();
+        for r in &self.results {
+            match &r.outcome {
+                Outcome::Unanswered(why) => c.add(cause::classify(why)),
+                Outcome::Unstable => c.add(Cause::Unstable),
+                Outcome::NotTried => c.add(Cause::NotTried),
+                Outcome::Found(_) | Outcome::NotFound { .. } => {}
+            }
+        }
+        c
+    }
+
+    /// Hits that were taken back, with the evidence.
+    pub fn withdrawn(&self) -> impl Iterator<Item = (&WordResult, &Withdrawal)> {
+        self.results.iter().filter_map(|r| r.withdrawn.as_ref().map(|w| (r, w)))
     }
 
     pub fn found(&self) -> impl Iterator<Item = (&WordResult, &Hit)> {
@@ -372,15 +440,15 @@ fn refs(v: &[String]) -> Vec<&str> {
 
 pub(crate) fn describe(e: &reqwest::Error) -> String {
     let what = if e.is_timeout() {
-        "timed out"
+        cause::TIMED_OUT
     } else if e.is_connect() {
-        "could not connect"
+        cause::COULD_NOT_CONNECT
     } else if e.is_body() || e.is_decode() {
-        "reply cut off"
+        cause::CUT_OFF
     } else if e.is_builder() {
         "bad request"
     } else {
-        "connection failed"
+        cause::CONNECTION_FAILED
     };
     let mut detail = String::new();
     let mut src = std::error::Error::source(e);
@@ -503,6 +571,10 @@ struct Engine {
     /// Cloudflare challenge or block pages seen, and how many in a row right now.
     challenged: AtomicU64,
     challenge_streak: AtomicU32,
+    /// Requests refused with 429 or 503, in all.
+    refusals: AtomicU64,
+    /// Changes of the not-found page seen between batches (block page, rate limit, other).
+    drift_events: Mutex<DriftEvents>,
 }
 
 impl Engine {
@@ -694,13 +766,14 @@ impl Engine {
             early = Some(bytes);
         }
         if status == 429 || status == 503 {
+            self.refusals.fetch_add(1, Ordering::Relaxed);
             let streak = self.gate.refused(retry_after);
             if streak >= self.opts.max_refused {
                 self.halt(format!(
                     "the site refused {streak} requests in a row (HTTP {status}); stopped so as not to push it"
                 ));
             }
-            return Err(format!("refused with HTTP {status}"));
+            return Err(format!("{} {status}", cause::REFUSED));
         }
         let body = match early {
             Some(b) => b,
@@ -751,7 +824,7 @@ impl Engine {
         if streak >= self.opts.max_challenged {
             self.halt(format!("{streak} requests in a row came back as {what}. {CHALLENGE_ADVICE}"));
         }
-        format!("answered with {what}")
+        format!("{} {what}", cause::CHALLENGED)
     }
 
     /// For probes and confirmations: the same request tried again with a short backoff.
@@ -909,10 +982,13 @@ impl Engine {
                     }
                 }
                 Some(fp) => {
+                    let withdrawn = |reason| Some(Withdrawal { reason, first: Evidence::of(&first), later: Some(Evidence::of(&fp)) });
                     if let Some(cluster) = self.find(&fp) {
                         results[i].outcome = Outcome::NotFound { cluster };
+                        results[i].withdrawn = withdrawn("recheck_is_not_found");
                     } else if fp.status != first.status || distance(first.simhash, fp.simhash) > STABLE_DISTANCE {
                         results[i].outcome = Outcome::Unstable;
+                        results[i].withdrawn = withdrawn("recheck_mismatch");
                     }
                 }
             }
@@ -921,7 +997,7 @@ impl Engine {
 
     fn result(&self, index: usize, outcome: Outcome) -> WordResult {
         let words = self.words_of(&self.plan.combos.get(index));
-        WordResult { index, request: self.build(&words), words, outcome, retried: false, fingerprint: None }
+        WordResult { index, request: self.build(&words), words, outcome, retried: false, withdrawn: None, fingerprint: None }
     }
 
     async fn scan_one(&self, index: usize) -> WordResult {
@@ -934,6 +1010,7 @@ impl Engine {
             request: request.clone(),
             outcome,
             retried: false,
+            withdrawn: None,
             fingerprint,
         };
         if self.stopped() {
@@ -1059,6 +1136,8 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
         let mut attempt = 0;
         loop {
             let first_new = engine.clusters.lock().unwrap().list.len();
+            let (challenged_before, refused_before) =
+                (engine.challenged.load(Ordering::Relaxed), engine.refusals.load(Ordering::Relaxed));
             let mut results = run_words(engine, batch).await?;
             if engine.stopped() {
                 out.extend(results);
@@ -1066,6 +1145,16 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
             }
             let drifted = !engine.probe_trusted(&key).await;
             if drifted {
+                {
+                    let mut d = engine.drift_events.lock().unwrap();
+                    if engine.challenged.load(Ordering::Relaxed) > challenged_before {
+                        d.block_page += 1;
+                    } else if engine.refusals.load(Ordering::Relaxed) > refused_before {
+                        d.rate_limit += 1;
+                    } else {
+                        d.page_changed += 1;
+                    }
+                }
                 engine.gate.slow_down();
                 engine.warn("the target's not-found page changed during the scan (a block or rate-limit page?); slowed down and checked the affected words again".into());
                 if !engine.wait_for_recovery(&key).await {
@@ -1073,7 +1162,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
                         "the target's not-found page changed and did not change back within {} s",
                         engine.opts.recovery_wait.as_secs()
                     ));
-                    let why = "the target changed during the scan";
+                    let why = cause::CHANGED;
                     out.extend(batch.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.into()))));
                     break;
                 }
@@ -1097,7 +1186,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
             }
             attempt += 1;
             if attempt >= BATCH_ATTEMPTS {
-                let why = "the target kept changing during the scan";
+                let why = cause::KEPT_CHANGING;
                 out.extend(batch.iter().map(|&n| engine.result(n, Outcome::Unanswered(why.into()))));
                 break;
             }
@@ -1237,6 +1326,8 @@ impl Prober {
                 retrying: AtomicBool::new(false),
                 challenged: AtomicU64::new(0),
                 challenge_streak: AtomicU32::new(0),
+                refusals: AtomicU64::new(0),
+                drift_events: Mutex::new(DriftEvents::default()),
             }),
         };
         let e = prober.engine.clone();
@@ -1251,7 +1342,7 @@ impl Prober {
     /// One request, tried again with a short backoff if it gets no usable answer.
     pub async fn send(&self, req: &Request) -> Result<Response, String> {
         if let Some(why) = self.stopped() {
-            return Err(format!("stopped: {why}"));
+            return Err(format!("{} {why}", cause::STOPPED));
         }
         self.engine.fetch_retry(req).await
     }
@@ -1297,6 +1388,8 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         retrying: AtomicBool::new(false),
         challenged: AtomicU64::new(0),
         challenge_streak: AtomicU32::new(0),
+        refusals: AtomicU64::new(0),
+        drift_events: Mutex::new(DriftEvents::default()),
     });
     if let Some(p) = &engine.opts.progress {
         p.job_words.store(indices.len(), Ordering::Relaxed);
@@ -1379,6 +1472,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         if let (Outcome::Found(_), Some(fp)) = (&r.outcome, &r.fingerprint)
             && let Some(cluster) = clusters.find(fp)
         {
+            r.withdrawn = Some(Withdrawal { reason: "later_learned_as_not_found", first: Evidence::of(fp), later: None });
             r.outcome = Outcome::NotFound { cluster };
         }
     }
@@ -1391,6 +1485,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         warnings,
         challenged: engine.challenged.load(Ordering::Relaxed),
         stopped,
+        drift: *engine.drift_events.lock().unwrap(),
     })
 }
 
@@ -1403,6 +1498,7 @@ pub fn test_result(request: Request) -> WordResult {
         request,
         outcome: Outcome::NotTried,
         retried: false,
+        withdrawn: None,
         fingerprint: None,
     }
 }

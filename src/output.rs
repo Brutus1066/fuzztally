@@ -1,7 +1,9 @@
 //! Result files: JSON, CSV or Markdown.
 
+use crate::cause::{Causes, Suggestion, suggest};
+use crate::engine::{DriftEvents, Evidence};
 use crate::insight::{Endpoint, Form, priority_name};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
@@ -68,6 +70,126 @@ pub struct Summary {
     pub stopped: Option<String>,
     /// Every target, when more than one was scanned.
     pub targets: Vec<String>,
+    /// Why the words that are not settled are not.
+    pub causes: Causes,
+    /// Hits that were taken back, with the evidence.
+    pub withdrawn: Vec<WithdrawnRecord>,
+    /// How much fuzztally had to adapt to the target.
+    pub calibration: Calibration,
+}
+
+/// A hit that was taken back after a second look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawnRecord {
+    pub url: String,
+    pub words: Vec<String>,
+    pub reason: &'static str,
+    pub first: Evidence,
+    pub later: Option<Evidence>,
+}
+
+pub fn evidence_json(e: &Evidence) -> Value {
+    json!({ "status": e.status, "size": e.size, "words": e.words, "lines": e.lines, "hash": format!("{:016x}", e.hash) })
+}
+
+impl WithdrawnRecord {
+    pub fn json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("url".into(), json!(self.url));
+        m.insert("words".into(), json!(self.words));
+        m.insert("reason".into(), json!(self.reason));
+        m.insert("first".into(), evidence_json(&self.first));
+        if let Some(l) = &self.later {
+            m.insert("later".into(), evidence_json(l));
+        }
+        Value::Object(m)
+    }
+
+    /// One line for --explain: the reason, then the two replies side by side.
+    pub fn line(&self) -> String {
+        let ev = |e: &Evidence| format!("HTTP {}, {} B, {} words, hash {:016x}", e.status, e.size, e.words, e.hash);
+        match &self.later {
+            Some(l) => format!("  {}  {}: first {}; second look {}", self.url, self.reason, ev(&self.first), ev(l)),
+            None => format!("  {}  {}: first {}; a not-found page learned later matches it", self.url, self.reason, ev(&self.first)),
+        }
+    }
+}
+
+/// How much fuzztally had to adapt: the not-found pages it learned and the times the
+/// target changed under it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Calibration {
+    /// Not-found kinds learned in all.
+    pub learned: usize,
+    pub from_calibration: usize,
+    pub from_confirmation: usize,
+    /// Learned, then dropped: it turned out to be a passing page.
+    pub retired: usize,
+    pub drift: DriftEvents,
+}
+
+impl Calibration {
+    pub fn is_empty(&self) -> bool {
+        self.learned == 0 && self.drift.total() == 0
+    }
+
+    /// `calibration: 3 not-found kinds learned (1 from calibration, 2 from confirmation); drift events: 2 (1 block page, 1 rate limit)`
+    pub fn line(&self) -> String {
+        let kinds = if self.learned == 1 { "1 not-found kind".to_string() } else { format!("{} not-found kinds", self.learned) };
+        let mut line = format!("calibration: {kinds} learned");
+        let mut from = Vec::new();
+        if self.from_calibration > 0 {
+            from.push(format!("{} from calibration", self.from_calibration));
+        }
+        if self.from_confirmation > 0 {
+            from.push(format!("{} from confirmation", self.from_confirmation));
+        }
+        if self.retired > 0 {
+            from.push(format!("{} retired as passing pages", self.retired));
+        }
+        if !from.is_empty() {
+            line.push_str(&format!(" ({})", from.join(", ")));
+        }
+        let d = &self.drift;
+        if d.total() == 0 {
+            line.push_str("; drift events: none");
+        } else {
+            let mut parts = Vec::new();
+            for (n, what) in [(d.block_page, "block page"), (d.rate_limit, "rate limit"), (d.page_changed, "page changed")] {
+                if n > 0 {
+                    parts.push(format!("{n} {what}"));
+                }
+            }
+            line.push_str(&format!("; drift events: {} ({})", d.total(), parts.join(", ")));
+        }
+        line
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "not_found_kinds": self.learned,
+            "from_calibration": self.from_calibration,
+            "from_confirmation": self.from_confirmation,
+            "retired": self.retired,
+            "drift_events": {
+                "total": self.drift.total(),
+                "block_page": self.drift.block_page,
+                "rate_limit": self.drift.rate_limit,
+                "page_changed": self.drift.page_changed,
+            },
+        })
+    }
+}
+
+impl Summary {
+    /// What to do next, from the causes, the withdrawn hits and whether the scan stopped.
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        suggest(&self.causes, self.withdrawn.len(), self.found, self.stopped.is_some())
+    }
+}
+
+pub fn suggestions_json(list: &[Suggestion]) -> Value {
+    Value::Array(list.iter().map(|s| json!({ "action": s.action, "why": s.why })).collect())
 }
 
 pub fn render(format: Format, summary: &Summary, records: &[Record]) -> String {
@@ -130,6 +252,10 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
             "requests": s.requests,
             "folders": s.folders,
             "stopped": s.stopped,
+            "unfinished_causes": s.causes.json(),
+            "withdrawn": s.withdrawn.iter().map(WithdrawnRecord::json).collect::<Vec<_>>(),
+            "calibration": s.calibration.json(),
+            "suggested_next": suggestions_json(&s.suggestions()),
         },
         "results": results,
     });

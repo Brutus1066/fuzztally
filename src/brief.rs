@@ -3,7 +3,7 @@
 //! anything cut for length is counted.
 
 use crate::insight::priority_name;
-use crate::output::{Record, Summary, form_json};
+use crate::output::{Record, Summary, WithdrawnRecord, form_json, suggestions_json};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -12,6 +12,7 @@ const MAX_FINDINGS: usize = 100;
 const MAX_SAME: usize = 10;
 const MAX_API: usize = 100;
 const MAX_UNFINISHED: usize = 20;
+const MAX_WITHDRAWN: usize = 20;
 
 /// Sets `key` unless the value says nothing.
 fn put(m: &mut Map<String, Value>, key: &str, v: Value) {
@@ -138,6 +139,17 @@ pub fn render(s: &Summary, records: &[Record], unfinished: &[String], notes: &[S
     if unfinished.len() > MAX_UNFINISHED {
         doc.insert("unfinished_more".into(), json!(unfinished.len() - MAX_UNFINISHED));
     }
+    if !s.causes.is_empty() {
+        doc.insert("unfinished_causes".into(), s.causes.json());
+    }
+    put(&mut doc, "withdrawn", Value::Array(s.withdrawn.iter().take(MAX_WITHDRAWN).map(WithdrawnRecord::json).collect()));
+    if s.withdrawn.len() > MAX_WITHDRAWN {
+        doc.insert("withdrawn_more".into(), json!(s.withdrawn.len() - MAX_WITHDRAWN));
+    }
+    if !s.calibration.is_empty() {
+        doc.insert("calibration".into(), s.calibration.json());
+    }
+    put(&mut doc, "suggested_next", suggestions_json(&s.suggestions()));
     put(&mut doc, "notes", json!(notes));
     let mut out = serde_json::to_string(&Value::Object(doc)).expect("a json value always serialises");
     out.push('\n');

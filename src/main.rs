@@ -658,6 +658,30 @@ fn main() -> ExitCode {
         sum.not_tried += t.not_tried;
         sum.challenged += f.report.challenged;
         sum.requests += f.report.requests;
+        sum.causes.merge(&f.report.causes());
+        for (r, w) in f.report.withdrawn() {
+            sum.withdrawn.push(output::WithdrawnRecord {
+                url: plain(&r.request.url),
+                words: r.words.iter().map(|w| plain(w)).collect(),
+                reason: w.reason,
+                first: w.first.clone(),
+                later: w.later.clone(),
+            });
+        }
+        for c in &f.report.clusters.list {
+            sum.calibration.learned += 1;
+            match c.source {
+                "calibration" => sum.calibration.from_calibration += 1,
+                "confirmation" => sum.calibration.from_confirmation += 1,
+                _ => {}
+            }
+            if !c.active {
+                sum.calibration.retired += 1;
+            }
+        }
+        sum.calibration.drift.block_page += f.report.drift.block_page;
+        sum.calibration.drift.rate_limit += f.report.drift.rate_limit;
+        sum.calibration.drift.page_changed += f.report.drift.page_changed;
         if f.kind == JobKind::Copies {
             copy_names += t.words;
         }
@@ -716,6 +740,15 @@ fn main() -> ExitCode {
     } else {
         eprintln!("{line}");
     }
+    if !sum.causes.is_empty() {
+        let n = sum.causes.total();
+        let line = format!("unfinished: {} ({})", plural(n, "word", "words"), sum.causes.percent_text());
+        if out == Out::Table {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
     if let Some(why) = &stopped {
         eprintln!("stopped: {why}");
     }
@@ -725,6 +758,13 @@ fn main() -> ExitCode {
     }
     if args.explain {
         run.folders.iter().for_each(explain);
+        if !sum.withdrawn.is_empty() {
+            eprintln!("withdrawn hits (a hit that was taken back after a second look):");
+            for w in &sum.withdrawn {
+                eprintln!("{}", w.line());
+            }
+        }
+        eprintln!("{}", sum.calibration.line());
     }
 
     let mut code = ExitCode::SUCCESS;

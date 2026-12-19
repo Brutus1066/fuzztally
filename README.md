@@ -100,7 +100,7 @@ Other things you can do:
 | `--match`, `--filter` | show or hide hits with an expression: `--filter 'status = 403 and size = 243'` |
 | `--mc --fc --fs --fw --fl --fr` | the usual short forms: status, size, word and line counts, body regex |
 | `-o hits.json` | write results as JSON, CSV or Markdown (by extension, or `--format`) |
-| `--explain` | list the kinds of not-found page it learned |
+| `--explain` | list the kinds of not-found page it learned, the hits that were taken back (with the evidence), and one line on how much it had to adapt |
 | `--resume FILE` | finish what an earlier scan left over, `--recursion` and `--backups` included |
 | `-t`, `--timeout`, `--retries` | threads (20), seconds per reply (10), retry rounds (3) |
 
@@ -134,6 +134,15 @@ fuzztally -u https://site.test/TALLY -w words.txt --crawl
 ## For AI agents
 
 `--brief` prints one line of JSON: findings ranked by priority, pages that answer the same listed once, endpoints from API descriptions, whether every word got an answer, and what was left if not.
+
+When words are left over it also says **why** and **what to do next**:
+
+- `unfinished_causes` counts the unfinished words by cause: `blocked` (a challenge or block page came back), `rate_limited` (HTTP 429 or 503), `timeout`, `network`, `changed` (the site's not-found page changed during the scan), `stopped`, `unstable`, `not_tried`. The summary line says the same in words: `unfinished: 20 words (80% blocked, 20% rate limited)`.
+- `suggested_next` is a short list of `{"action", "why"}`, built only from those counts (for example `lower_rate`, `raise_timeout_or_wait`, `resume`). For blocked words it is `ask_owner_to_allow_scan`: fuzztally never advises getting past a block, only asking the site's owner or being gentler with it. It is left out when nothing needs doing.
+- `withdrawn` lists hits that were taken back after a second look, each with a `reason` (`recheck_is_not_found`, `recheck_mismatch`, `later_learned_as_not_found`) and what the first reply and the later one looked like (`status`, `size`, `words`, `lines`, `hash`), so a false positive can be checked afterwards instead of just vanishing.
+- `calibration` says how much it had to adapt: not-found kinds learned and retired, and how often the not-found page changed mid-scan (a block page, a rate limit, or something else).
+
+The same fields are in `-o` JSON under `summary` (`unfinished_causes`, `withdrawn`, `calibration`, `suggested_next`). None of this changes what is sent to the site.
 
 `fuzztally mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with one tool, `scan`. It can only scan the sites you name when you start it.
 

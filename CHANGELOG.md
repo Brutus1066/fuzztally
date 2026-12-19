@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (0.8.0 "why", in testing on the `why-0.8` branch)
+
+- Unfinished words now say why: `unfinished_causes` (blocked, rate limited, timed out, connection trouble, target changed, scan stopped, unstable, not tried), in the summary line (`unfinished: 20 words (80% blocked, ...)`), in `-o` JSON and in `--brief`.
+- `--brief` and JSON carry `suggested_next`: what the person running the scan could do, from the causes. Advice never helps get past a block: for blocked words it is to ask the site's owner to allow the scan.
+- A hit that is taken back (the second look matched a known not-found page, or differed, or a not-found page learned later explained it) is kept as `withdrawn` with its reason and the evidence of the first and the later reply, in JSON, `--brief` and `--explain`.
+- `--explain` ends with a calibration line: not-found kinds learned (and retired) and the drift events with their cause. Also in JSON and `--brief` as `calibration`.
+- Nothing that is sent to the site changes in this release; the new fields only report what was already seen.
+
 ## 0.7.0
 
 - `--params-thorough` asks a page where nothing was found again with 8 names per request, for pages that read only the first few names of a request.
