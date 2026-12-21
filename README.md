@@ -216,7 +216,7 @@ Found names are listed under the hits, and are in `-o` JSON as `found_params` an
 
 ## How it compares
 
-I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each; all columns were measured again with 0.6.0 (only hits inside the folder under test count, for every tool). The cell is "runs where the tool reported exactly the real pages".
+I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each, counting only hits inside the folder under test. The fuzztally column was run again with 0.9.0; the other tools' columns were measured with fuzztally 0.6.0. The cell is "runs where the tool reported exactly the real pages".
 
 | Scenario | fuzztally | ffuf 2.3.0 | ffuf -ac | feroxbuster 2.14.0 |
 |---|---|---|---|---|
@@ -230,7 +230,7 @@ I wrote a test server with ten situations where content-discovery tools go wrong
 | block page (200) mid-scan | 5/5 | 0/5 (up to 6 false hits) | 0/5 (up to 10 false hits) | 0/5 (up to 10 false hits) |
 | folder redirect, no recursion | 5/5 | 5/5 | 5/5 | 5/5 |
 
-Speed run, 5,002 words against a plain site (median of 5, all four tools in the same session, fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so 0.2.0 was timed against 0.1.0 instead, alternating, seven runs each on a fresh server: 1.34 s against 1.30 s (median), the same within the spread of the runs. 0.4.0 against 0.3.0 the same way, twelve runs each: 2.00 s against 2.03 s. In that session one run of each version took 88 s, because the test server opens a new connection for every request and Windows ran out of connection ports; the medians leave them out.
+Speed run, 5,002 words against a plain site (median of 5, all four tools in one session, with fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so new releases are timed against the one before: 0.9.0 and 0.8.0, alternating on Debian, twelve runs each, both had a median of 0.37 s.
 
 What this does and does not show:
 
