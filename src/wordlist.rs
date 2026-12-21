@@ -29,10 +29,12 @@ pub enum WordlistError {
 impl fmt::Display for WordlistError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WordlistError::Read { path, source } if source.kind() == std::io::ErrorKind::NotFound && Path::new(path).is_relative() => write!(
-                f,
-                "cannot read wordlist '{path}': it is not there, nor in a SecLists or wordlists folder (set SECLISTS to the folder SecLists is in)"
-            ),
+            WordlistError::Read { path, source } if source.kind() == std::io::ErrorKind::NotFound && Path::new(path).is_relative() => {
+                write!(
+                    f,
+                    "cannot read wordlist '{path}': it is not there, nor in a SecLists or wordlists folder (set SECLISTS to the folder SecLists is in)"
+                )
+            }
             WordlistError::Read { path, source } => write!(f, "cannot read wordlist '{path}': {source}"),
             WordlistError::Empty { path } => write!(f, "wordlist '{path}' has no words"),
         }
@@ -237,7 +239,11 @@ mod tests {
         std::fs::write(sec.join("Discovery/Web-Content/common.txt"), "a\n").unwrap();
         let folders = vec![d.path().join("missing"), sec.clone()];
         let want = sec.join("Discovery").join("Web-Content").join("common.txt").to_string_lossy().into_owned();
-        for given in ["Discovery/Web-Content/common.txt", "seclists/Discovery/Web-Content/common.txt", "SecLists\\Discovery\\Web-Content\\common.txt"] {
+        for given in [
+            "Discovery/Web-Content/common.txt",
+            "seclists/Discovery/Web-Content/common.txt",
+            "SecLists\\Discovery\\Web-Content\\common.txt",
+        ] {
             let l = locate_in(given, &folders);
             assert_eq!(l.path, want, "{given}");
             assert!(l.note.unwrap().contains(&want));

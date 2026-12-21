@@ -1,18 +1,50 @@
 //! Accuracy against the ground-truth server: every real page found, nothing else reported.
 mod support;
+use clap::Parser;
 use fuzztally::cli::Args;
 use fuzztally::engine::{Options, Outcome, Report, scan_blocking};
 use fuzztally::prepare::prepare;
-use clap::Parser;
 use support::*;
 use tempfile::TempDir;
 
 /// Common words a real wordlist would have, none of which exist on the server.
 const DECOYS: &[&str] = &[
-    "index", "login", "backup", "config", "test", "old", "images", "css", "js", "static",
-    "uploads", "private", "secret", "dev", "staging", "wp-admin", "server-status", ".git",
-    ".env", "robots.txt", "api", "v1", "v2", "status", "health", "metrics", "debug", "tmp",
-    "data", "files", "docs", "readme.txt", "panel2", "user", "account", "logout",
+    "index",
+    "login",
+    "backup",
+    "config",
+    "test",
+    "old",
+    "images",
+    "css",
+    "js",
+    "static",
+    "uploads",
+    "private",
+    "secret",
+    "dev",
+    "staging",
+    "wp-admin",
+    "server-status",
+    ".git",
+    ".env",
+    "robots.txt",
+    "api",
+    "v1",
+    "v2",
+    "status",
+    "health",
+    "metrics",
+    "debug",
+    "tmp",
+    "data",
+    "files",
+    "docs",
+    "readme.txt",
+    "panel2",
+    "user",
+    "account",
+    "logout",
 ];
 
 fn scan_folder(s: &Server, folder: &str, real: &[&str]) -> (Report, TempDir) {
@@ -155,8 +187,8 @@ fn rate_limit_window_is_waited_out() {
 /// Plain words, so the request count is easy to follow: 3 calibration probes, then one
 /// request per decoy. The block page starts on decoy 19 and still covers the real page.
 const PLAIN: &[&str] = &[
-    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
-    "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
+    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november",
+    "oscar", "papa", "quebec", "romeo", "sierra", "tango",
 ];
 
 #[test]

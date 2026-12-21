@@ -106,7 +106,9 @@ mod tests {
         assert_eq!(Encoder::UrlEncode.apply("a b/../ü?x=1"), "a%20b%2F..%2F%C3%BC%3Fx%3D1");
         assert_eq!(Encoder::DoubleUrlEncode.apply("a/b"), "a%252Fb");
         // RFC 4648 test vectors
-        for (plain, b64) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, b64) in
+            [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]
+        {
             assert_eq!(Encoder::Base64.apply(plain), b64, "{plain}");
         }
         assert_eq!(Encoder::Base64.apply("\u{fb}\u{ff}"), "w7vDvw==");

@@ -322,7 +322,8 @@ mod tests {
         let words = d.path().join("w.txt");
         fs::write(&words, "a\nb\n").unwrap();
         let id = |server: &str, domain: &str| {
-            let args = crate::cli::Args::try_parse_from(["fuzztally", "-u", server, "--vhost", domain, "-w", words.to_str().unwrap()]).unwrap();
+            let args =
+                crate::cli::Args::try_parse_from(["fuzztally", "-u", server, "--vhost", domain, "-w", words.to_str().unwrap()]).unwrap();
             plan_id(&crate::prepare::prepare(&args).unwrap(), "")
         };
         let base = id("http://127.0.0.1:8080/", "site.test");

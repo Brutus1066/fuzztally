@@ -21,11 +21,7 @@ fn run_with(dir: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String, Str
         child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
     }
     let out = child.wait_with_output().unwrap();
-    (
-        out.status.code().unwrap(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
@@ -88,10 +84,8 @@ fn cookie_and_user_agent_are_sent() {
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(paths(d.path(), "auth.json"), set(&["/auth/panel"]));
     // -b replaces a Cookie header given with -H, it does not send two
-    let (code, _, err) = run(
-        d.path(),
-        &["-u", &url, "-w", &w, "-H", "Cookie: session=bad", "-b", "session=good", "-A", "scanner-test", "-o", "both.json"],
-    );
+    let (code, _, err) =
+        run(d.path(), &["-u", &url, "-w", &w, "-H", "Cookie: session=bad", "-b", "session=good", "-A", "scanner-test", "-o", "both.json"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(paths(d.path(), "both.json"), set(&["/auth/panel"]));
 }
@@ -142,8 +136,7 @@ fn wordlist_from_standard_input() {
     let s = Server::start(Config::default());
     let d = tempdir().unwrap();
     let url = s.url("/plain/TALLY");
-    let (code, out, err) =
-        run_with(d.path(), &["-u", &url, "-w", "-", "-o", "in.json"], Some("nothing\nknown1\r\nknown2\nknown1\nzzz\n"));
+    let (code, out, err) = run_with(d.path(), &["-u", &url, "-w", "-", "-o", "in.json"], Some("nothing\nknown1\r\nknown2\nknown1\nzzz\n"));
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(paths(d.path(), "in.json"), set(&["/plain/known1", "/plain/known2"]));
     assert!(err.contains("standard input: 1 repeated lines removed, 4 words kept"), "{err}");
@@ -193,12 +186,7 @@ fn several_targets_each_get_their_own_scan() {
     let d = tempdir().unwrap();
     let w = list(d.path(), "w.txt", &["known1", "known2", "nothing", "admin"]);
     let (ua, ub) = (a.url("/plain/TALLY"), b.url("/plain/TALLY"));
-    let want = set(&[
-        &a.url("/plain/known1"),
-        &a.url("/plain/known2"),
-        &b.url("/plain/known1"),
-        &b.url("/plain/known2"),
-    ]);
+    let want = set(&[&a.url("/plain/known1"), &a.url("/plain/known2"), &b.url("/plain/known1"), &b.url("/plain/known2")]);
     let (code, out, err) = run(d.path(), &["-u", &ua, "-u", &ub, "-w", &w, "-o", "two.json"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(urls(d.path(), "two.json"), want);
@@ -235,8 +223,10 @@ fn several_targets_resume_where_one_failed() {
     assert!(saved.contains(&format!("job folder 0 done {}", a.url("/plain/TALLY"))), "{saved}");
     assert!(saved.contains(&format!("job folder 0 part {dead}")), "{saved}");
     // resuming with the same command only goes back to the second target
-    let (code, out, err) =
-        run(d.path(), &["-u", &a.url("/plain/TALLY"), "-u", dead, "-w", &w, "--retries", "0", "--timeout", "2", "--resume", "fuzztally.resume"]);
+    let (code, out, err) = run(
+        d.path(),
+        &["-u", &a.url("/plain/TALLY"), "-u", dead, "-w", &w, "--retries", "0", "--timeout", "2", "--resume", "fuzztally.resume"],
+    );
     assert_eq!(code, 2, "{out}{err}");
     assert!(err.contains("2 words left in 1 job; 1 job finished earlier"), "{err}");
 }

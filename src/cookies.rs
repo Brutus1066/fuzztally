@@ -37,9 +37,8 @@ impl Jar {
             }
             let gone = value.is_empty()
                 || parts.any(|attr| {
-                    attr.split_once('=').is_some_and(|(k, v)| {
-                        k.trim().eq_ignore_ascii_case("max-age") && v.trim().parse::<i64>().is_ok_and(|n| n <= 0)
-                    })
+                    attr.split_once('=')
+                        .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("max-age") && v.trim().parse::<i64>().is_ok_and(|n| n <= 0))
                 });
             let list = hosts.entry(host.to_string()).or_default();
             list.retain(|(n, _)| n != name);

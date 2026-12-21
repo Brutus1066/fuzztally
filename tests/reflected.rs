@@ -26,7 +26,8 @@ fn start(page: fn(&str) -> Option<String>) -> u16 {
                     }
                     let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string();
                     let path = line.split(' ').nth(1).unwrap_or("/").trim_start_matches('/').to_string();
-                    let body = page(&path).unwrap_or_else(|| format!("<title>Welcome</title><p>There is no page called {path} on this server.</p>"));
+                    let body = page(&path)
+                        .unwrap_or_else(|| format!("<title>Welcome</title><p>There is no page called {path} on this server.</p>"));
                     let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                     if s.write_all(reply.as_bytes()).is_err() {
                         return;
@@ -46,15 +47,10 @@ fn found(port: u16, words: &str) -> Vec<String> {
         .args(["-u", &format!("http://127.0.0.1:{port}/TALLY"), "-w", "w.txt", "-o", "out.json", "-q"])
         .output()
         .unwrap();
-    let text = std::fs::read_to_string(dir.path().join("out.json"))
-        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let text = std::fs::read_to_string(dir.path().join("out.json")).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let mut hits: Vec<String> = doc["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string())
-        .collect();
+    let mut hits: Vec<String> =
+        doc["results"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect();
     hits.sort();
     hits
 }
@@ -70,9 +66,7 @@ fn words_that_are_also_page_text_are_not_hits() {
 #[test]
 fn a_real_page_that_also_shows_the_word_is_still_found() {
     // the real page uses the same words as the not-found page, and shows its own name
-    let port = start(|p| {
-        (p == "server").then(|| "<title>Welcome</title><p>The server page: status of this server, all green.</p>".into())
-    });
+    let port = start(|p| (p == "server").then(|| "<title>Welcome</title><p>The server page: status of this server, all green.</p>".into()));
     assert_eq!(found(port, WORDS), vec!["server"]);
 }
 

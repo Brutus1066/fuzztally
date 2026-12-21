@@ -1,5 +1,5 @@
-use crate::marker::DEFAULT_MARKER;
 use crate::filter::{self, Expr, Filter};
+use crate::marker::DEFAULT_MARKER;
 use crate::output::Format;
 use crate::wordlist::Mode;
 use clap::Parser;
@@ -290,12 +290,9 @@ impl Args {
         if let Some(l) = &self.mc {
             f.add_match(filter::list_expr("status", l).map_err(|m| format!("--mc: {m}"))?);
         }
-        for (flag, field, list) in [
-            ("--fc", "status", &self.fc),
-            ("--fs", "size", &self.fs),
-            ("--fw", "words", &self.fw),
-            ("--fl", "lines", &self.fl),
-        ] {
+        for (flag, field, list) in
+            [("--fc", "status", &self.fc), ("--fs", "size", &self.fs), ("--fw", "words", &self.fw), ("--fl", "lines", &self.fl)]
+        {
             if let Some(l) = list {
                 f.add_filter(filter::list_expr(field, l).map_err(|m| format!("{flag}: {m}"))?);
             }

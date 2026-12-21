@@ -196,7 +196,10 @@ pub fn suggest(causes: &Causes, withdrawn: usize, found: usize, stopped: bool) -
     if n(Cause::RateLimited) > 0 {
         add(
             "lower_rate",
-            format!("the site refused {} words with 429 or 503; run again with a lower --rate or fewer --threads, and resume", n(Cause::RateLimited)),
+            format!(
+                "the site refused {} words with 429 or 503; run again with a lower --rate or fewer --threads, and resume",
+                n(Cause::RateLimited)
+            ),
         );
     }
     if n(Cause::Timeout) > 0 {
@@ -214,7 +217,10 @@ pub fn suggest(causes: &Causes, withdrawn: usize, found: usize, stopped: bool) -
     if n(Cause::Changed) > 0 {
         add(
             "run_again_later",
-            format!("the target's not-found page changed during the scan for {} words (a maintenance, block or rate-limit page?); wait, then resume", n(Cause::Changed)),
+            format!(
+                "the target's not-found page changed during the scan for {} words (a maintenance, block or rate-limit page?); wait, then resume",
+                n(Cause::Changed)
+            ),
         );
     }
     if n(Cause::Unstable) > 0 {
@@ -224,12 +230,20 @@ pub fn suggest(causes: &Causes, withdrawn: usize, found: usize, stopped: bool) -
         add("resume", "the scan stopped before every word was sent; resume to finish the rest".into());
     }
     if n(Cause::Other) > 0 {
-        add("read_unanswered_reasons", format!("{} words ended with a reason that is not one of the usual ones; the unanswered lines say what it was", n(Cause::Other)));
+        add(
+            "read_unanswered_reasons",
+            format!(
+                "{} words ended with a reason that is not one of the usual ones; the unanswered lines say what it was",
+                n(Cause::Other)
+            ),
+        );
     }
     if withdrawn >= 3 && withdrawn * 5 >= found + withdrawn {
         add(
             "check_withdrawn_before_trusting_hits",
-            format!("{withdrawn} hits were taken back after a second look, against {found} that stayed; read the withdrawn evidence before trusting the rest"),
+            format!(
+                "{withdrawn} hits were taken back after a second look, against {found} that stayed; read the withdrawn evidence before trusting the rest"
+            ),
         );
     }
     // "resume" can come from two causes; say it once
@@ -310,7 +324,21 @@ mod tests {
         for c in Cause::ALL {
             all.add(c);
         }
-        let banned = ["different ip", "another ip", "change your ip", "new ip", "cookie", "user-agent", "user agent", "proxy", "vpn", "bypass", "evade", "spoof", "rotate"];
+        let banned = [
+            "different ip",
+            "another ip",
+            "change your ip",
+            "new ip",
+            "cookie",
+            "user-agent",
+            "user agent",
+            "proxy",
+            "vpn",
+            "bypass",
+            "evade",
+            "spoof",
+            "rotate",
+        ];
         for s in suggest(&all, 9, 10, true) {
             let text = format!("{} {}", s.action, s.why).to_ascii_lowercase();
             for b in banned {

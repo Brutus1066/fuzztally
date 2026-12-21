@@ -130,10 +130,20 @@ impl ServerCertVerifier for AcceptAll {
     ) -> Result<ServerCertVerified, rustls::Error> {
         Ok(ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -216,10 +226,7 @@ pub async fn send(
         if t.tls {
             let cfg = tls_config(insecure)?;
             let name = ServerName::try_from(t.host.clone()).map_err(|_| format!("'{}' is not a valid TLS name", t.host))?;
-            let tls = tokio_rustls::TlsConnector::from(cfg)
-                .connect(name, tcp)
-                .await
-                .map_err(|e| format!("connection failed: {e}"))?;
+            let tls = tokio_rustls::TlsConnector::from(cfg).connect(name, tcp).await.map_err(|e| format!("connection failed: {e}"))?;
             exchange(tls, &bytes, &req.method, max_body).await
         } else {
             exchange(tcp, &bytes, &req.method, max_body).await
@@ -228,12 +235,7 @@ pub async fn send(
     tokio::time::timeout(timeout, work).await.map_err(|_| "timed out".to_string())?
 }
 
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    mut s: S,
-    bytes: &[u8],
-    method: &str,
-    max_body: usize,
-) -> Result<RawReply, String> {
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, bytes: &[u8], method: &str, max_body: usize) -> Result<RawReply, String> {
     s.write_all(bytes).await.map_err(|e| format!("connection failed: {e}"))?;
     s.flush().await.map_err(|e| format!("connection failed: {e}"))?;
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
@@ -250,11 +252,8 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                     buf.drain(..n);
                     continue;
                 }
-                let headers = resp
-                    .headers
-                    .iter()
-                    .map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned()))
-                    .collect::<Vec<_>>();
+                let headers =
+                    resp.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect::<Vec<_>>();
                 break (code, headers, n);
             }
             Ok(httparse::Status::Partial) => {}
@@ -389,10 +388,21 @@ mod tests {
 
     #[test]
     fn knows_which_urls_need_the_raw_sender() {
-        for u in ["http://h/../x", "http://h/a/./b", "http://h/%2e%2e/x", "http://h/%2E/x", "http://h/a#b", "http://h/a\\b", "http://h/a/..", "http://h/a?q=1#x"] {
+        for u in [
+            "http://h/../x",
+            "http://h/a/./b",
+            "http://h/%2e%2e/x",
+            "http://h/%2E/x",
+            "http://h/a#b",
+            "http://h/a\\b",
+            "http://h/a/..",
+            "http://h/a?q=1#x",
+        ] {
             assert!(needs_raw(u), "{u}");
         }
-        for u in ["http://h/a/b", "http://h/a..b", "http://h/.hidden", "http://h/..x", "http://h/a?q=../x", "http://h/a%20b", "http://h/a/.../b"] {
+        for u in
+            ["http://h/a/b", "http://h/a..b", "http://h/.hidden", "http://h/..x", "http://h/a?q=../x", "http://h/a%20b", "http://h/a/.../b"]
+        {
             assert!(!needs_raw(u), "{u}");
         }
     }
@@ -417,7 +427,8 @@ mod tests {
 
     #[test]
     fn a_header_cannot_smuggle_a_second_request() {
-        let req = Request { method: "GET".into(), url: "http://h/".into(), headers: vec![("X".into(), "a\r\nGET /evil".into())], body: None };
+        let req =
+            Request { method: "GET".into(), url: "http://h/".into(), headers: vec![("X".into(), "a\r\nGET /evil".into())], body: None };
         assert!(encode_request(&req, &split("http://h/").unwrap(), "ua").is_err());
         let bad = Request { method: "GE T".into(), url: "http://h/".into(), headers: vec![], body: None };
         assert!(encode_request(&bad, &split("http://h/").unwrap(), "ua").is_err());
@@ -503,7 +514,8 @@ mod tests {
     #[tokio::test]
     async fn a_huge_chunk_size_is_an_error_not_a_crash() {
         for size in ["ffffffffffffffff", "7fffffffffffffff", "10000000000000000", "-1", "zz"] {
-            let head: &'static [u8] = Box::leak(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nabc").into_bytes().into_boxed_slice());
+            let head: &'static [u8] =
+                Box::leak(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nabc").into_bytes().into_boxed_slice());
             let port = hostile(head, |_| async {}).await;
             // either a cut-off error or a capped body, never a panic
             let r = get(port, 4096).await;
@@ -568,10 +580,9 @@ mod tests {
                 .with_single_cert(vec![cert], key)
                 .unwrap(),
         );
-        for (reply, ok) in [
-            (&b"HTTP/1.1 200 OK\r\n\r\npartial page"[..], false),
-            (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull"[..], true),
-        ] {
+        for (reply, ok) in
+            [(&b"HTTP/1.1 200 OK\r\n\r\npartial page"[..], false), (&b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull"[..], true)]
+        {
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = l.local_addr().unwrap().port();
             let acceptor = tokio_rustls::TlsAcceptor::from(cfg.clone());

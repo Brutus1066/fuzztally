@@ -70,34 +70,28 @@ static FIELD: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<(?:input|select|text
 static ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| re(r#"(?is)\b(name|type|method|action|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#));
 static GENERATOR: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)<meta\b[^>]*\bname\s*=\s*["']generator["'][^>]*>"#));
-static STRINGS: LazyLock<Regex> =
-    LazyLock::new(|| re(r#""((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`"#));
+static STRINGS: LazyLock<Regex> = LazyLock::new(|| re(r#""((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`"#));
 static TEMPLATE_PART: LazyLock<Regex> = LazyLock::new(|| re(r"\$\{[^}]*\}|\{[^{}/]*\}"));
 static PATHISH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:/|\./|api/|v[0-9]+/)[A-Za-z0-9_.~%@!$&()+,;=:\-/]+(?:\?[^\s]*)?$"));
 static SOURCE_MAP: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*//[#@]\s*sourceMappingURL=(\S+)\s*$"));
 static ENV_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z][A-Z0-9_]{2,}=.*$"));
-static ENV_SECRET: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z0-9_]*(?:KEY|SECRET|PASS|TOKEN|DATABASE_URL|DB_)[A-Z0-9_]*=.+$"));
+static ENV_SECRET: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z0-9_]*(?:KEY|SECRET|PASS|TOKEN|DATABASE_URL|DB_)[A-Z0-9_]*=.+$"));
 
 /// Names a planted web shell gives itself on its own page. Finding one on your own site
 /// means someone else is already using it. Compared with the lower-cased body.
 const WEBSHELL_MARKS: &[&str] = &["c99shell", "r57shell", "b374k", "p0wny@shell", "wso shell", "indoxploit", "webshell by "];
 
-static NODE_SERVER_MODULE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"\brequire\(\s*['"](?:child_process|fs|express|mongoose|mysql2?|pg|http|https|net|crypto)['"]\s*\)"#)
-});
+static NODE_SERVER_MODULE: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"\brequire\(\s*['"](?:child_process|fs|express|mongoose|mysql2?|pg|http|https|net|crypto)['"]\s*\)"#));
 
 /// How many different signs of server-side Node code a body shows. Client bundles rarely
 /// have two of these; a server file served by mistake has several.
 fn node_signs(body: &str) -> usize {
-    [
-        NODE_SERVER_MODULE.is_match(body),
-        body.contains("app.listen("),
-        body.contains("process.env."),
-        body.contains("express()"),
-    ]
-    .iter()
-    .filter(|b| **b)
-    .count()
+    [NODE_SERVER_MODULE.is_match(body), body.contains("app.listen("), body.contains("process.env."), body.contains("express()")]
+        .iter()
+        .filter(|b| **b)
+        .count()
 }
 
 /// (tag, pattern) for secrets. The match itself is never kept.
@@ -143,13 +137,36 @@ const MARKS: &[(&str, &str)] = &[
 ];
 
 const HIGH: &[&str] = &[
-    "private-key", "aws-key", "google-api-key", "github-token", "stripe-secret-key", "slack-token", "password-in-page",
-    "env-file", "git-repository", "database-dump", "database-file", "phpinfo", "directory-listing",
-    "php-source", "possible-webshell",
+    "private-key",
+    "aws-key",
+    "google-api-key",
+    "github-token",
+    "stripe-secret-key",
+    "slack-token",
+    "password-in-page",
+    "env-file",
+    "git-repository",
+    "database-dump",
+    "database-file",
+    "phpinfo",
+    "directory-listing",
+    "php-source",
+    "possible-webshell",
 ];
 const MEDIUM: &[&str] = &[
-    "jwt", "stack-trace", "debug-page", "server-status", "api-description", "api-docs", "graphql", "login-form",
-    "upload-form", "auth-required", "archive", "source-map", "node-source",
+    "jwt",
+    "stack-trace",
+    "debug-page",
+    "server-status",
+    "api-description",
+    "api-docs",
+    "graphql",
+    "login-form",
+    "upload-form",
+    "auth-required",
+    "archive",
+    "source-map",
+    "node-source",
 ];
 
 /// 3 high, 2 medium, 1 low. From the tags, and from the status when no tag says more.
@@ -212,10 +229,8 @@ fn forms(body: &str) -> (Vec<Form>, bool, bool) {
             }
         })
         .collect();
-    let kinds: Vec<String> = FIELD
-        .captures_iter(body)
-        .filter_map(|f| attr(&attributes(&f[1]), "type").map(str::to_ascii_lowercase))
-        .collect();
+    let kinds: Vec<String> =
+        FIELD.captures_iter(body).filter_map(|f| attr(&attributes(&f[1]), "type").map(str::to_ascii_lowercase)).collect();
     (out, kinds.iter().any(|k| k == "password"), kinds.iter().any(|k| k == "file"))
 }
 
@@ -488,9 +503,14 @@ mod tests {
 
     #[test]
     fn login_and_upload_forms() {
-        let f = html(r#"<form action="/do" method=post><input name="user"><input type="password" name='pass'><input type=file name=doc></form>"#);
+        let f = html(
+            r#"<form action="/do" method=post><input name="user"><input type="password" name='pass'><input type=file name=doc></form>"#,
+        );
         assert_eq!(f.tags, vec!["login-form", "upload-form"]);
-        assert_eq!(f.forms, vec![Form { method: "POST".into(), action: "/do".into(), inputs: vec!["user".into(), "pass".into(), "doc".into()] }]);
+        assert_eq!(
+            f.forms,
+            vec![Form { method: "POST".into(), action: "/do".into(), inputs: vec!["user".into(), "pass".into(), "doc".into()] }]
+        );
     }
 
     #[test]
@@ -502,7 +522,13 @@ mod tests {
 
     #[test]
     fn scripts_give_endpoints_and_a_source_map() {
-        let f = read("https://h.test/s/app.js", 200, "application/javascript", &Meta::default(), "a('/api/a');b(\"text/html\")\n//# sourceMappingURL=app.abc.js.map\n");
+        let f = read(
+            "https://h.test/s/app.js",
+            200,
+            "application/javascript",
+            &Meta::default(),
+            "a('/api/a');b(\"text/html\")\n//# sourceMappingURL=app.abc.js.map\n",
+        );
         assert_eq!(f.links, vec!["https://h.test/api/a", "https://h.test/s/app.abc.js.map"]);
         let f = read("https://h.test/s/app.js", 200, "application/javascript", &Meta::default(), "x()");
         assert_eq!(f.links, vec!["https://h.test/s/app.js.map"]);

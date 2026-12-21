@@ -56,10 +56,7 @@ impl Cluster {
     }
 
     fn same_kind(&self, fp: &Fingerprint) -> bool {
-        self.status == fp.status
-            && self.content_type == fp.content_type
-            && self.title == fp.title
-            && self.redirect == fp.redirect
+        self.status == fp.status && self.content_type == fp.content_type && self.title == fp.title && self.redirect == fp.redirect
     }
 
     fn nearest(&self, h: u64) -> u32 {
@@ -135,7 +132,15 @@ mod tests {
     use crate::fingerprint::{Fingerprint, Response};
 
     fn fp(status: u16, body: &str, word: &str) -> Fingerprint {
-        let r = Response { status, content_type: "text/html".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0, meta: Default::default() };
+        let r = Response {
+            status,
+            content_type: "text/html".into(),
+            location: None,
+            body: body.into(),
+            raw_len: body.len(),
+            elapsed_ms: 0,
+            meta: Default::default(),
+        };
         Fingerprint::of(&r, &[word])
     }
 

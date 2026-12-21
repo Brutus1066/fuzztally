@@ -28,17 +28,13 @@ const MAX_SITEMAPS: usize = 5;
 const MAX_REDIRECTS: usize = 3;
 const MAX_WORD: usize = 100;
 
-static ATTR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap()
-});
+static ATTR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap());
 static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<loc>\s*(.*?)\s*</loc>").unwrap());
 
 /// Link targets in HTML: the values of href, src and action attributes.
 pub fn html_links(body: &str) -> Vec<String> {
-    ATTR.captures_iter(body)
-        .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)))
-        .map(|m| m.as_str().replace("&amp;", "&"))
-        .collect()
+    ATTR.captures_iter(body).filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3))).map(|m| m.as_str().replace("&amp;", "&")).collect()
 }
 
 /// robots.txt: the paths of Allow and Disallow lines, and the Sitemap URLs.
@@ -171,7 +167,13 @@ struct Fetched {
 }
 
 /// GET with the user's headers, following same-site redirects. Only a 200 is read.
-async fn fetch(client: &reqwest::Client, url: &str, headers: &[(String, String)], max_body: usize, sent: &mut u64) -> Result<Fetched, String> {
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    max_body: usize,
+    sent: &mut u64,
+) -> Result<Fetched, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         *sent += 1;
@@ -223,11 +225,8 @@ async fn read_sources(page_url: &str, headers: &[(String, String)], opts: &Optio
 
     match fetch(&client, page_url, headers, opts.max_body, &mut out.requests).await {
         Ok(f) => {
-            let links = if deep {
-                crate::insight::read(&f.url, 200, "text/html", &Default::default(), &f.body).links
-            } else {
-                html_links(&f.body)
-            };
+            let links =
+                if deep { crate::insight::read(&f.url, 200, "text/html", &Default::default(), &f.body).links } else { html_links(&f.body) };
             out.list.push(Source { name: format!("links on {page_url}"), base: f.url, links });
         }
         Err(e) => out.skipped.push((page_url.to_string(), e)),

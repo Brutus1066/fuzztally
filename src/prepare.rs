@@ -78,8 +78,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         return Err(marker::MarkerError::InvalidName(args.marker.clone()).into());
     }
 
-    let specs: Vec<WordlistSpec> =
-        args.wordlists.iter().map(|w| WordlistSpec::parse(w, &args.marker)).collect();
+    let specs: Vec<WordlistSpec> = args.wordlists.iter().map(|w| WordlistSpec::parse(w, &args.marker)).collect();
     marker::check_names(&specs)?;
     if specs.iter().filter(|s| s.path == "-").count() > 1 {
         return Err("only one wordlist can be read from standard input (-w -)".into());
@@ -173,7 +172,9 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
 
     if args.crawl {
         if !(template.method.eq_ignore_ascii_case("GET") || template.method.eq_ignore_ascii_case("HEAD")) || template.body.is_some() {
-            return Err("--crawl only reads: it needs a GET or HEAD request without a body, so nothing is posted to the pages it finds".into());
+            return Err(
+                "--crawl only reads: it needs a GET or HEAD request without a body, so nothing is posted to the pages it finds".into()
+            );
         }
         if specs.len() != 1 || url.contains('?') || url.contains('#') || !url.ends_with(&format!("/{}", specs[0].name)) {
             return Err(format!(
@@ -191,11 +192,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             return Err("--recursion needs a URL without a query string; the marker must be the last part of the path".into());
         }
         if !url.ends_with(&specs[0].name) {
-            return Err(format!(
-                "--recursion needs the marker at the very end of the URL, like https://site.test/{}",
-                specs[0].name
-            )
-            .into());
+            return Err(format!("--recursion needs the marker at the very end of the URL, like https://site.test/{}", specs[0].name).into());
         }
     }
     if args.backups {
@@ -203,11 +200,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             return Err("--backups works with one wordlist; the old-copy names are built from the files it finds".into());
         }
         if !in_path(&url, &specs[0].name) {
-            return Err(format!(
-                "--backups needs the marker in the path of the URL, like https://site.test/{}",
-                specs[0].name
-            )
-            .into());
+            return Err(format!("--backups needs the marker in the path of the URL, like https://site.test/{}", specs[0].name).into());
         }
     }
     if args.target_words && !specs.iter().any(|s| whole_path_part(&url, &s.name)) {
@@ -230,11 +223,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         match specs.iter().position(|s| s.name == args.marker) {
             Some(i) => Some(i),
             None => {
-                return Err(format!(
-                    "-e adds extensions to the list of the marker '{}', but no wordlist uses it",
-                    args.marker
-                )
-                .into());
+                return Err(format!("-e adds extensions to the list of the marker '{}', but no wordlist uses it", args.marker).into());
             }
         }
     };
@@ -265,22 +254,12 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             wordlist::load(&s.path, args.ignore_comments)?
         };
         if l.duplicates_removed > 0 {
-            warnings.push(format!(
-                "{}: {} repeated lines removed, {} words kept",
-                s.path,
-                l.duplicates_removed,
-                l.words.len()
-            ));
+            warnings.push(format!("{}: {} repeated lines removed, {} words kept", s.path, l.duplicates_removed, l.words.len()));
         }
         if ext_list == Some(i) {
             let before = l.words.len();
             l.words = with_extensions(&l.words, &extensions);
-            warnings.push(format!(
-                "-e: {} words with {} became {}",
-                before,
-                plural_ext(extensions.len()),
-                l.words.len()
-            ));
+            warnings.push(format!("-e: {} words with {} became {}", before, plural_ext(extensions.len()), l.words.len()));
         }
         if let Some(encs) = &encoders[i] {
             let mut seen = std::collections::HashSet::new();
@@ -316,9 +295,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         ));
     }
     let combos = Combos::new(lens, args.mode);
-    let total = combos
-        .total()
-        .ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
+    let total = combos.total().ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
 
     Ok(Plan { template, specs, lists, combos, total, warnings, targets, connect })
 }
@@ -334,9 +311,7 @@ fn vhost_target(server: &str, domain: &str, marker: &str) -> Result<(String, Con
     }
     let url = reqwest::Url::parse(server).map_err(|e| format!("the URL '{server}': {e}"))?;
     let port = url.port_or_known_default().ok_or_else(|| format!("the URL '{server}' has no port"))?;
-    let addresses = url
-        .socket_addrs(|| Some(port))
-        .map_err(|e| format!("cannot find the address of '{server}': {e}"))?;
+    let addresses = url.socket_addrs(|| Some(port)).map_err(|e| format!("cannot find the address of '{server}': {e}"))?;
     let port = url.port().map_or(String::new(), |p| format!(":{p}"));
     let query = url.query().map_or(String::new(), |q| format!("?{q}"));
     let with_marker = format!("{}://{marker}.{domain}{port}{}{query}", url.scheme(), url.path());
@@ -427,10 +402,7 @@ impl Cleaned {
                 if self.slash_removed == 1 { "1 word starts".to_string() } else { format!("{} words start", self.slash_removed) }
             );
             if self.merged > 0 {
-                n.push_str(&format!(
-                    " ({} of them then matched another word, which is sent once)",
-                    self.merged
-                ));
+                n.push_str(&format!(" ({} of them then matched another word, which is sent once)", self.merged));
             }
             out.push(n);
         }
@@ -473,8 +445,7 @@ pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mo
             continue;
         }
         let after_slash = after_slash(url, &spec.name);
-        let others: Vec<(&str, &str)> =
-            specs.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, s)| (s.name.as_str(), "a")).collect();
+        let others: Vec<(&str, &str)> = specs.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, s)| (s.name.as_str(), "a")).collect();
         let mut seen = std::collections::HashSet::new();
         let mut kept = Vec::with_capacity(list.words.len());
         for (row, w) in list.words.iter().enumerate() {
@@ -509,13 +480,7 @@ pub fn clean_lists(url: &str, specs: &[WordlistSpec], lists: &mut [Wordlist], mo
     }
     if pitchfork && !drop_rows.is_empty() {
         for list in lists.iter_mut() {
-            list.words = list
-                .words
-                .drain(..)
-                .enumerate()
-                .filter(|(r, _)| !drop_rows.contains(r))
-                .map(|(_, w)| w)
-                .collect();
+            list.words = list.words.drain(..).enumerate().filter(|(r, _)| !drop_rows.contains(r)).map(|(_, w)| w).collect();
         }
     }
     c
@@ -534,11 +499,7 @@ fn percent_decoded(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && b[i + 1].is_ascii_hexdigit()
-            && b[i + 2].is_ascii_hexdigit()
-        {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("00");
             out.push(u8::from_str_radix(hex, 16).unwrap_or(0));
             i += 3;
@@ -641,13 +602,8 @@ impl Plan {
     /// The built request for combination number `n`.
     pub fn request(&self, n: usize) -> request::Request {
         let idx = self.combos.get(n);
-        let assignment: Vec<(&str, &str)> = self
-            .specs
-            .iter()
-            .zip(&self.lists)
-            .zip(&idx)
-            .map(|((s, l), &i)| (s.name.as_str(), l.words[i].as_str()))
-            .collect();
+        let assignment: Vec<(&str, &str)> =
+            self.specs.iter().zip(&self.lists).zip(&idx).map(|((s, l), &i)| (s.name.as_str(), l.words[i].as_str())).collect();
         self.template.build(&assignment)
     }
 }
@@ -681,7 +637,19 @@ mod tests {
     #[test]
     fn words_the_url_parser_would_change_are_found() {
         let u = "http://h/TALLY";
-        for w in ["admin", "Program Files", "%20../", "a..b", "...", "render?url=https://x.test/", ".git/HEAD", "%2Fetc", "a%zz", "\u{e9}t\u{e9}", "..;/x"] {
+        for w in [
+            "admin",
+            "Program Files",
+            "%20../",
+            "a..b",
+            "...",
+            "render?url=https://x.test/",
+            ".git/HEAD",
+            "%2Fetc",
+            "a%zz",
+            "\u{e9}t\u{e9}",
+            "..;/x",
+        ] {
             assert!(sendable(u, w), "{w}");
         }
         for w in ["../x", "./x", "x/..", ".", "..", "a/../", "%2e%2e/x", "%2E./x", "a/%2e/b", "admin#top", "a\\b", "a\tb", "x\n"] {
@@ -734,10 +702,7 @@ mod tests {
         assert!(extension_list(".").is_err());
         let w: Vec<String> = ["index", "admin/", "index.php"].iter().map(|s| s.to_string()).collect();
         let e = vec!["php".to_string(), "bak".to_string()];
-        assert_eq!(
-            with_extensions(&w, &e),
-            vec!["index", "index.php", "index.bak", "admin/", "index.php.php", "index.php.bak"]
-        );
+        assert_eq!(with_extensions(&w, &e), vec!["index", "index.php", "index.bak", "admin/", "index.php.php", "index.php.bak"]);
     }
 
     /// Every word the URL parser would change must be one the raw sender is used for, or
@@ -745,8 +710,32 @@ mod tests {
     #[test]
     fn needs_raw_covers_every_word_the_parser_changes() {
         let words = [
-            "../x", "./x", "..", ".", "%2e%2e/x", "%2E%2e/x", "%2e/x", ".%2e/x", "a/../b", "a/./b", "a#b", "#", "a\\b", "\\x",
-            "a\tb", "a\nb", "a b", "a%20b", "a?b=1", "a..b", ".hidden", "...", "a/.../b", "%252e%252e/x", "é", "a%2fb",
+            "../x",
+            "./x",
+            "..",
+            ".",
+            "%2e%2e/x",
+            "%2E%2e/x",
+            "%2e/x",
+            ".%2e/x",
+            "a/../b",
+            "a/./b",
+            "a#b",
+            "#",
+            "a\\b",
+            "\\x",
+            "a\tb",
+            "a\nb",
+            "a b",
+            "a%20b",
+            "a?b=1",
+            "a..b",
+            ".hidden",
+            "...",
+            "a/.../b",
+            "%252e%252e/x",
+            "é",
+            "a%2fb",
         ];
         for w in words {
             for url in ["http://h/f/TALLY", "http://h/TALLY/z", "http://h/f/TALLY?q=1"] {

@@ -137,8 +137,18 @@ impl Server {
     fn scan_command(&self, args: &Value, dir: &Path) -> Result<Vec<String>, String> {
         let obj = args.as_object().ok_or("arguments must be an object")?;
         const KNOWN: &[&str] = &[
-            "url", "words", "wordlist", "extensions", "headers", "cookie", "crawl", "recursion", "backups", "options",
-            "rate", "max_time",
+            "url",
+            "words",
+            "wordlist",
+            "extensions",
+            "headers",
+            "cookie",
+            "crawl",
+            "recursion",
+            "backups",
+            "options",
+            "rate",
+            "max_time",
         ];
         if let Some(k) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("unknown argument '{k}'"));
@@ -323,32 +333,41 @@ impl Server {
         match method {
             "server/discover" => {
                 let supported: Vec<&str> = std::iter::once(MODERN).chain(LEGACY.iter().copied()).collect();
-                self.reply(&id, json!({
-                    "resultType": "complete",
-                    "supportedVersions": supported,
-                    "capabilities": { "tools": {} },
-                    "instructions": instructions(&self.allow),
-                    "ttlMs": 3_600_000,
-                    "cacheScope": "private",
-                }));
+                self.reply(
+                    &id,
+                    json!({
+                        "resultType": "complete",
+                        "supportedVersions": supported,
+                        "capabilities": { "tools": {} },
+                        "instructions": instructions(&self.allow),
+                        "ttlMs": 3_600_000,
+                        "cacheScope": "private",
+                    }),
+                );
             }
             "initialize" => {
                 let asked = params["protocolVersion"].as_str().unwrap_or("");
                 let version = LEGACY.iter().find(|v| **v == asked).copied().unwrap_or(LEGACY[0]);
-                self.reply(&id, json!({
-                    "protocolVersion": version,
-                    "capabilities": { "tools": {} },
-                    "serverInfo": server_info(),
-                    "instructions": instructions(&self.allow),
-                }));
+                self.reply(
+                    &id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": {} },
+                        "serverInfo": server_info(),
+                        "instructions": instructions(&self.allow),
+                    }),
+                );
             }
             "ping" => self.reply(&id, json!({})),
-            "tools/list" => self.reply(&id, json!({
-                "resultType": "complete",
-                "tools": [scan_tool(&self.allow)],
-                "ttlMs": 3_600_000,
-                "cacheScope": "private",
-            })),
+            "tools/list" => self.reply(
+                &id,
+                json!({
+                    "resultType": "complete",
+                    "tools": [scan_tool(&self.allow)],
+                    "ttlMs": 3_600_000,
+                    "cacheScope": "private",
+                }),
+            ),
             "tools/call" => {
                 if params["name"] != "scan" {
                     let name = params["name"].as_str().unwrap_or("");

@@ -112,8 +112,7 @@ fn scan(server: &Server, scheme: &str, extra: &[&str]) -> (i32, Vec<String>, Str
         .unwrap();
     let found = std::fs::read_to_string(dir.path().join("out.json")).map_or(vec![], |text| {
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let mut urls: Vec<String> =
-            doc["results"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap().to_string()).collect();
+        let mut urls: Vec<String> = doc["results"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap().to_string()).collect();
         urls.sort();
         urls
     });
@@ -168,7 +167,13 @@ fn options_that_would_send_requests_elsewhere_are_refused() {
     let s = start(false, Routes::ByHost);
     // --raw-path does its own DNS lookup and --params builds its own requests: neither would reach
     // the server named by -u under the virtual host's name
-    for extra in [["-e", "php"], ["--proxy", "http://127.0.0.1:9"], ["--replay-proxy", "http://127.0.0.1:9"], ["--raw-path", "-q"], ["--params", "-q"]] {
+    for extra in [
+        ["-e", "php"],
+        ["--proxy", "http://127.0.0.1:9"],
+        ["--replay-proxy", "http://127.0.0.1:9"],
+        ["--raw-path", "-q"],
+        ["--params", "-q"],
+    ] {
         let (code, _, text) = scan(&s, "http", &extra);
         assert_ne!(code, 0, "{text}");
         assert!(text.contains("cannot be used with"), "{text}");
@@ -186,7 +191,8 @@ fn a_word_that_is_part_of_the_domain_is_not_a_site() {
     // find
     let s = start(false, Routes::ByHost);
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("names.txt"), "admin\nsite\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n").unwrap();
+    std::fs::write(dir.path().join("names.txt"), "admin\nsite\ntest\nwww\nmail\nshop\nblog\ndev\nold\ncdn\nvpn\napi\nm\nftp\nsite-test\n")
+        .unwrap();
     let url = format!("http://127.0.0.1:{}/", s.port);
     let out = Command::new(env!("CARGO_BIN_EXE_fuzztally"))
         .current_dir(dir.path())

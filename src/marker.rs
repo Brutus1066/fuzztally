@@ -8,8 +8,7 @@ pub const DEFAULT_MARKER: &str = "TALLY";
 /// A marker name must be upper case: A-Z, then A-Z, 0-9 or `_`.
 pub fn is_valid_name(name: &str) -> bool {
     let mut chars = name.chars();
-    matches!(chars.next(), Some('A'..='Z'))
-        && chars.all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'))
+    matches!(chars.next(), Some('A'..='Z')) && chars.all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'))
 }
 
 /// A wordlist argument: `file` (uses the default marker) or `file:NAME`.
@@ -44,14 +43,12 @@ pub enum MarkerError {
 impl fmt::Display for MarkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MarkerError::InvalidName(n) => write!(
-                f,
-                "marker name '{n}' is not valid: use upper case letters, digits and _, starting with a letter"
-            ),
-            MarkerError::DuplicateName(n) => write!(
-                f,
-                "two wordlists use the marker '{n}': give each one its own name, like -w a.txt:PATH -w b.txt:EXT"
-            ),
+            MarkerError::InvalidName(n) => {
+                write!(f, "marker name '{n}' is not valid: use upper case letters, digits and _, starting with a letter")
+            }
+            MarkerError::DuplicateName(n) => {
+                write!(f, "two wordlists use the marker '{n}': give each one its own name, like -w a.txt:PATH -w b.txt:EXT")
+            }
             MarkerError::NotInRequest(n) => write!(
                 f,
                 "the marker '{n}' appears nowhere in the URL, headers, method or body, so the scan would send the same request every time"

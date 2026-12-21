@@ -173,7 +173,9 @@ pub struct Hit {
 pub enum Outcome {
     Found(Hit),
     /// Matched a learned kind of not-found page (cluster id).
-    NotFound { cluster: usize },
+    NotFound {
+        cluster: usize,
+    },
     /// Asked twice, answered differently: never reported as found.
     Unstable,
     /// No usable answer. The reason is kept.
@@ -355,8 +357,7 @@ fn word_shape(w: &str) -> (Option<String>, bool, usize) {
     let slash = w.ends_with('/');
     let core = w.trim_end_matches('/');
     let ext = core.rsplit_once('.').and_then(|(base, e)| {
-        (!base.is_empty() && (1..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .then(|| e.to_ascii_lowercase())
+        (!base.is_empty() && (1..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| e.to_ascii_lowercase())
     });
     let base_len = match &ext {
         Some(e) => core.len() - e.len() - 1,
@@ -583,8 +584,7 @@ impl Engine {
     }
 
     fn build(&self, words: &[String]) -> Request {
-        let a: Vec<(&str, &str)> =
-            self.plan.specs.iter().zip(words).map(|(s, w)| (s.name.as_str(), w.as_str())).collect();
+        let a: Vec<(&str, &str)> = self.plan.specs.iter().zip(words).map(|(s, w)| (s.name.as_str(), w.as_str())).collect();
         self.plan.template.build(&a)
     }
 
@@ -634,8 +634,8 @@ impl Engine {
 
     /// One request. 429 and 503 count as "no usable answer" and slow the scan down.
     async fn fetch(&self, req: &Request) -> Result<Response, String> {
-        let method = reqwest::Method::from_bytes(req.method.as_bytes())
-            .map_err(|_| format!("'{}' is not a valid HTTP method", req.method))?;
+        let method =
+            reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| format!("'{}' is not a valid HTTP method", req.method))?;
         let mut b = self.client.request(method, &req.url);
         // With --keep-cookies the Cookie header is the request's own cookies plus
         // whatever this host has set since.
@@ -692,11 +692,8 @@ impl Engine {
         // is stands in the redirect field, so it is shown and compared like a Location.
         let landed = (resp.url() != &asked).then(|| resp.url().to_string());
         let host = host_key(resp.url());
-        let headers: Vec<(String, String)> = resp
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-            .collect();
+        let headers: Vec<(String, String)> =
+            resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
         self.conclude(sent, status, headers, landed, host, Body::Net(resp)).await
     }
 
@@ -769,9 +766,7 @@ impl Engine {
             self.refusals.fetch_add(1, Ordering::Relaxed);
             let streak = self.gate.refused(retry_after);
             if streak >= self.opts.max_refused {
-                self.halt(format!(
-                    "the site refused {streak} requests in a row (HTTP {status}); stopped so as not to push it"
-                ));
+                self.halt(format!("the site refused {streak} requests in a row (HTTP {status}); stopped so as not to push it"));
             }
             return Err(format!("{} {status}", cause::REFUSED));
         }
@@ -1084,10 +1079,7 @@ impl Engine {
             Err(_) => done(Outcome::Found(hit(false)), Some(fp.clone())),
             Ok(r2) => {
                 let fp2 = Fingerprint::of(&r2, &refs(&strip));
-                if fp2.status != fp.status
-                    || distance(fp.simhash, fp2.simhash) > STABLE_DISTANCE
-                    || self.find(&fp2).is_some()
-                {
+                if fp2.status != fp.status || distance(fp.simhash, fp2.simhash) > STABLE_DISTANCE || self.find(&fp2).is_some() {
                     done(Outcome::Unstable, Some(fp.clone()))
                 } else {
                     done(Outcome::Found(hit(true)), Some(fp.clone()))
@@ -1136,8 +1128,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
         let mut attempt = 0;
         loop {
             let first_new = engine.clusters.lock().unwrap().list.len();
-            let (challenged_before, refused_before) =
-                (engine.challenged.load(Ordering::Relaxed), engine.refusals.load(Ordering::Relaxed));
+            let (challenged_before, refused_before) = (engine.challenged.load(Ordering::Relaxed), engine.refusals.load(Ordering::Relaxed));
             let mut results = run_words(engine, batch).await?;
             if engine.stopped() {
                 out.extend(results);
@@ -1205,8 +1196,7 @@ impl reqwest::dns::Resolve for Pinned {
         let name = name.as_str().to_ascii_lowercase();
         let ours = name.strip_suffix(self.0.domain.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
         // port 0: the client uses the URL's port
-        let addresses: Vec<std::net::SocketAddr> =
-            self.0.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), 0)).collect();
+        let addresses: Vec<std::net::SocketAddr> = self.0.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), 0)).collect();
         Box::pin(async move {
             if !ours {
                 return Err(format!("'{name}' is outside the --vhost domain").into());
@@ -1492,15 +1482,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
 /// A bare result for tests of code that only looks at the request.
 #[doc(hidden)]
 pub fn test_result(request: Request) -> WordResult {
-    WordResult {
-        index: 0,
-        words: vec![],
-        request,
-        outcome: Outcome::NotTried,
-        retried: false,
-        withdrawn: None,
-        fingerprint: None,
-    }
+    WordResult { index: 0, words: vec![], request, outcome: Outcome::NotTried, retried: false, withdrawn: None, fingerprint: None }
 }
 
 pub fn scan_blocking(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Result<Report, String> {
@@ -1559,10 +1541,7 @@ mod tests {
     #[test]
     fn strip_list_has_url_path_and_words() {
         let r = Request { method: "GET".into(), url: "https://h.test/api/js?x=1".into(), headers: vec![], body: None };
-        assert_eq!(
-            strip_list(&r, &["js".into()]),
-            vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "h.test", "js"]
-        );
+        assert_eq!(strip_list(&r, &["js".into()]), vec!["https://h.test/api/js?x=1", "/api/js?x=1", "/api/js", "h.test", "js"]);
     }
 
     #[test]

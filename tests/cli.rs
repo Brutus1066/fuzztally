@@ -11,11 +11,7 @@ fn run(args: &[&str]) -> (i32, String, String) {
 
 fn run_in(dir: &std::path::Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_fuzztally")).current_dir(dir).args(args).output().unwrap();
-    (
-        out.status.code().unwrap(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn write(dir: &std::path::Path, name: &str, text: &str) -> String {
@@ -54,12 +50,7 @@ fn two_lists_clusterbomb() {
     let d = tempdir().unwrap();
     let a = write(d.path(), "a.txt", "index\nadmin\n");
     let b = write(d.path(), "b.txt", "php\nbak\n");
-    let (code, out, _) = run(&[
-        "-u", "https://s.test/PATH.EXT",
-        "-w", &format!("{a}:PATH"),
-        "-w", &format!("{b}:EXT"),
-        "--dry-run",
-    ]);
+    let (code, out, _) = run(&["-u", "https://s.test/PATH.EXT", "-w", &format!("{a}:PATH"), "-w", &format!("{b}:EXT"), "--dry-run"]);
     assert_eq!(code, 0);
     assert!(out.contains("4 requests"));
     let urls: Vec<&str> = out.lines().filter(|l| l.starts_with("GET")).collect();
@@ -78,10 +69,7 @@ fn two_lists_clusterbomb() {
 fn marker_in_header_and_body() {
     let d = tempdir().unwrap();
     let w = write(d.path(), "w.txt", "x1\n");
-    let (code, out, _) = run(&[
-        "-u", "https://s.test/", "-X", "POST",
-        "-H", "X-Id: TALLY", "-d", "a=TALLY", "-w", &w, "--dry-run",
-    ]);
+    let (code, out, _) = run(&["-u", "https://s.test/", "-X", "POST", "-H", "X-Id: TALLY", "-d", "a=TALLY", "-w", &w, "--dry-run"]);
     assert_eq!(code, 0);
     assert!(out.contains("X-Id: x1"));
     assert!(out.contains("body: a=x1"));
@@ -235,7 +223,8 @@ fn recursion_needs_the_marker_at_the_end_and_one_list() {
     assert_eq!(code, 1);
     assert!(err.contains("query string"), "{err}");
     let w2 = write(d.path(), "w2.txt", "b1\n");
-    let (code, _, err) = run(&["-u", "http://127.0.0.1:9/PATH.EXT", "-w", &format!("{w}:PATH"), "-w", &format!("{w2}:EXT"), "--recursion", "--dry-run"]);
+    let (code, _, err) =
+        run(&["-u", "http://127.0.0.1:9/PATH.EXT", "-w", &format!("{w}:PATH"), "-w", &format!("{w2}:EXT"), "--recursion", "--dry-run"]);
     assert_eq!(code, 1);
     assert!(err.contains("one wordlist"), "{err}");
 }

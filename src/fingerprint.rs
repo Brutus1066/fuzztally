@@ -39,19 +39,11 @@ pub struct Fingerprint {
 impl Fingerprint {
     pub fn of(r: &Response, words: &[&str]) -> Fingerprint {
         let norm = normalize(&r.body, words);
-        let title = TITLE
-            .captures(&norm)
-            .map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" "))
-            .map(|t| t.chars().take(200).collect());
+        let title =
+            TITLE.captures(&norm).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" ")).map(|t| t.chars().take(200).collect());
         Fingerprint {
             status: r.status,
-            content_type: r
-                .content_type
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase(),
+            content_type: r.content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase(),
             title,
             redirect: r.location.as_deref().map(|l| normalize(l, words)),
             len: norm.len(),
@@ -73,11 +65,7 @@ fn fnv1a(s: &str) -> u64 {
 
 /// SimHash over lower-cased words and word pairs. Similar texts give hashes a few bits apart.
 pub fn simhash(text: &str) -> u64 {
-    let toks: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_lowercase())
-        .collect();
+    let toks: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(|t| t.to_lowercase()).collect();
     if toks.is_empty() {
         return 0;
     }
@@ -106,7 +94,15 @@ mod tests {
     use super::*;
 
     fn resp(status: u16, body: &str) -> Response {
-        Response { status, content_type: "text/html; charset=utf-8".into(), location: None, body: body.into(), raw_len: body.len(), elapsed_ms: 0, meta: Default::default() }
+        Response {
+            status,
+            content_type: "text/html; charset=utf-8".into(),
+            location: None,
+            body: body.into(),
+            raw_len: body.len(),
+            elapsed_ms: 0,
+            meta: Default::default(),
+        }
     }
 
     #[test]

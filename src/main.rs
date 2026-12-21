@@ -352,12 +352,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// Headers for reading the site: those with a marker are part of the scan only.
 fn site_headers(plan: &fuzztally::prepare::Plan) -> Vec<(String, String)> {
-    plan.template
-        .headers
-        .iter()
-        .filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name)))
-        .cloned()
-        .collect()
+    plan.template.headers.iter().filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name))).cloned().collect()
 }
 
 fn main() -> ExitCode {
@@ -445,9 +440,8 @@ fn main() -> ExitCode {
         Out::Table
     };
     let progress = Arc::new(Progress::default());
-    let status = (!args.quiet && !args.silent && std::io::stderr().is_terminal()).then(|| {
-        Arc::new(StatusLine { progress: progress.clone(), shown: Mutex::new(0), done: AtomicBool::new(false) })
-    });
+    let status = (!args.quiet && !args.silent && std::io::stderr().is_terminal())
+        .then(|| Arc::new(StatusLine { progress: progress.clone(), shown: Mutex::new(0), done: AtomicBool::new(false) }));
     let opts = Options {
         connect_to: plan.connect.clone(),
         concurrency: args.threads,
@@ -564,11 +558,8 @@ fn main() -> ExitCode {
             let jobs: Vec<_> = s.jobs.iter().filter_map(SavedJob::to_job).collect();
             let done: Vec<SavedJob> = s.jobs.iter().filter(|j| j.state == State::Done).cloned().collect();
             let left: usize = s.jobs.iter().map(|j| j.left(total)).sum();
-            let mut line = format!(
-                "resuming from {resume_path}: {} left in {}",
-                plural(left, "word", "words"),
-                plural(jobs.len(), "job", "jobs")
-            );
+            let mut line =
+                format!("resuming from {resume_path}: {} left in {}", plural(left, "word", "words"), plural(jobs.len(), "job", "jobs"));
             if !done.is_empty() {
                 line.push_str(&format!(
                     "; {} finished earlier and not repeated (their hits were shown then)",
@@ -792,7 +783,9 @@ fn main() -> ExitCode {
                         found += d.found.len();
                         asked += d.tried;
                         left += d.unanswered.len() + d.not_tried;
-                        if let Some(rec) = records.iter_mut().find(|r| r.method == "GET" && r.url.split(['?', '#']).next() == Some(d.url.as_str())) {
+                        if let Some(rec) =
+                            records.iter_mut().find(|r| r.method == "GET" && r.url.split(['?', '#']).next() == Some(d.url.as_str()))
+                        {
                             rec.found_params = d.found.iter().map(|f| (f.name.clone(), f.how.clone())).collect();
                         }
                     }

@@ -154,10 +154,18 @@ fn cmp(f: Field, op: Op, rhs: &Rhs, v: &View) -> bool {
 fn text_cmp(text: &str, op: Op, rhs: &Rhs, any_case: bool) -> bool {
     match (op, rhs) {
         (Op::Eq, Rhs::Text(t)) => {
-            if any_case { text.eq_ignore_ascii_case(t) } else { text == t }
+            if any_case {
+                text.eq_ignore_ascii_case(t)
+            } else {
+                text == t
+            }
         }
         (Op::Ne, Rhs::Text(t)) => {
-            if any_case { !text.eq_ignore_ascii_case(t) } else { text != t }
+            if any_case {
+                !text.eq_ignore_ascii_case(t)
+            } else {
+                text != t
+            }
         }
         (Op::Match, Rhs::Re(re)) => re.is_match(text),
         (Op::NoMatch, Rhs::Re(re)) => !re.is_match(text),
@@ -375,9 +383,7 @@ fn value(field: Field, op: Op, raw: &str, _quoted: bool) -> Result<Rhs, String> 
     }
     match op {
         Op::Eq | Op::Ne => Ok(Rhs::Text(raw.to_string())),
-        Op::Match | Op::NoMatch => Regex::new(raw)
-            .map(Rhs::Re)
-            .map_err(|e| format!("bad regular expression '{raw}': {e}")),
+        Op::Match | Op::NoMatch => Regex::new(raw).map(Rhs::Re).map_err(|e| format!("bad regular expression '{raw}': {e}")),
         _ => Err("'<' and '>' need a number field".to_string()),
     }
 }

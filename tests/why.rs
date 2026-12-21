@@ -19,11 +19,7 @@ const WORDS: &[&str] = &["panel", "admin", "login", "backup", "config", "test", 
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_fuzztally")).current_dir(dir).args(args).output().unwrap();
-    (
-        out.status.code().unwrap(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn list(dir: &Path, words: &[&str]) -> String {
@@ -58,8 +54,8 @@ fn a_site_that_refuses_everything_is_rate_limited_not_blocked() {
 #[test]
 fn a_lasting_page_change_leaves_words_in_the_changed_cause_and_is_a_drift_event() {
     const PLAIN: &[&str] = &[
-        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
-        "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango", "hit",
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november",
+        "oscar", "papa", "quebec", "romeo", "sierra", "tango", "hit",
     ];
     let s = Server::start(Config { block_after: 21, block_for: 1_000_000, ..Config::default() });
     let opts = Options { concurrency: 1, recovery_wait: std::time::Duration::from_secs(1), ..Options::default() };
@@ -218,8 +214,8 @@ fn the_calibration_line_names_each_kind_of_drift() {
     let s = Server::start(Config { block_after: 21, block_for: 6, ..Config::default() });
     let d = tempdir().unwrap();
     let words: Vec<&str> = vec![
-        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike",
-        "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango", "hit",
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november",
+        "oscar", "papa", "quebec", "romeo", "sierra", "tango", "hit",
     ];
     let w = list(d.path(), &words);
     let url = s.url("/block/TALLY");

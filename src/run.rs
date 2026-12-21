@@ -123,14 +123,25 @@ pub struct Crawl {
 
 /// Files that are only looks or media: asking for them says nothing.
 const SKIP_EXT: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "css", "woff", "woff2", "ttf", "otf", "eot",
-    "mp4", "webm", "mp3", "wav", "ogg",
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "css", "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3",
+    "wav", "ogg",
 ];
 
 /// Names that change something when asked for.
 const DANGEROUS: &[&str] = &[
-    "logout", "log-out", "log_out", "logoff", "signout", "sign-out", "sign_out", "delete", "destroy", "remove",
-    "unsubscribe", "shutdown", "reboot",
+    "logout",
+    "log-out",
+    "log_out",
+    "logoff",
+    "signout",
+    "sign-out",
+    "sign_out",
+    "delete",
+    "destroy",
+    "remove",
+    "unsubscribe",
+    "shutdown",
+    "reboot",
 ];
 
 /// The crawl's memory over one run.
@@ -513,18 +524,20 @@ mod tests {
     fn crawl_paths_become_jobs_per_folder() {
         let mut n = Named::default();
         let links: Vec<String> = [
-            "http://h/a/b.js", "http://h/a/c/", "http://h/logo.png", "http://h/account/logout",
-            "http://h/x/TALLY", "http://h/a/b.js", "http://h/",
+            "http://h/a/b.js",
+            "http://h/a/c/",
+            "http://h/logo.png",
+            "http://h/account/logout",
+            "http://h/x/TALLY",
+            "http://h/a/b.js",
+            "http://h/",
         ]
         .map(String::from)
         .to_vec();
         let jobs = n.jobs(&links, "TALLY", &["TALLY"], 1, 100);
         let got: Vec<(&str, Vec<&str>)> =
             jobs.iter().map(|j| (j.url.as_str(), j.words.iter().flatten().map(String::as_str).collect())).collect();
-        assert_eq!(
-            got,
-            vec![("http://h/TALLY", vec!["a/", "account/", "x/"]), ("http://h/a/TALLY", vec!["b.js", "c/"])]
-        );
+        assert_eq!(got, vec![("http://h/TALLY", vec!["a/", "account/", "x/"]), ("http://h/a/TALLY", vec!["b.js", "c/"])]);
         assert_eq!(n.left_alone, vec!["http://h/account/logout"]);
         // known paths are not queued twice, and the limit is counted
         assert!(n.jobs(&links, "TALLY", &["TALLY"], 1, 100).is_empty());
@@ -555,8 +568,16 @@ mod tests {
         assert_eq!(
             copy_names("config.php"),
             vec![
-                "config.php.bak", "config.php.old", "config.php.orig", "config.php.save", "config.php.tmp",
-                "config.php~", "config.php.swp", ".config.php.swp", "config.bak", "config.old",
+                "config.php.bak",
+                "config.php.old",
+                "config.php.orig",
+                "config.php.save",
+                "config.php.tmp",
+                "config.php~",
+                "config.php.swp",
+                ".config.php.swp",
+                "config.bak",
+                "config.old",
             ]
         );
         // no extension, or a dot file: no stem variants

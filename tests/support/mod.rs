@@ -290,12 +290,8 @@ fn handle<S: Read + Write>(mut stream: S, st: &State) {
         // dropped connection: close without a reply (a reset on most systems)
         return;
     };
-    let mut out = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        r.status,
-        r.content_type,
-        r.body.len()
-    );
+    let mut out =
+        format!("HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", r.status, r.content_type, r.body.len());
     for (k, v) in &r.extra {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -354,7 +350,9 @@ fn cr_page(rest: &str, st: &State) -> Reply {
         // a title with a terminal escape code in it
         "evil" => html("<title>Hi \u{1b}[31mred</title>\n<p>evil page</p>\n"),
         "static/app.js" => js("fetch(\"/cr/internal/users\")\n//# sourceMappingURL=app.js.map\n"),
-        "static/app.js.map" => json(r#"{"version":3,"sources":["a.ts"],"mappings":"","sourcesContent":["const u = '/cr/internal/debug'"]}"#),
+        "static/app.js.map" => {
+            json(r#"{"version":3,"sources":["a.ts"],"mappings":"","sourcesContent":["const u = '/cr/internal/debug'"]}"#)
+        }
         "internal/users" => json(r#"{"users":["a","b","c"],"next":null}"#),
         "internal/debug" => html("<title>Error</title>\n<pre>Traceback (most recent call last):\n  boom</pre>\n"),
         "openapi.json" => json(
@@ -753,11 +751,7 @@ pub fn request(addr: SocketAddr, method: &str, path: &str) -> Result<Got, String
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&raw).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").ok_or("no reply")?;
-    let status = head
-        .split(' ')
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or("bad status line")?;
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or("bad status line")?;
     Ok(Got { status, headers: head.to_string(), body: body.to_string() })
 }
 
@@ -777,7 +771,9 @@ fn read_request(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let head = String::from_utf8_lossy(&buf[..end]).into_owned();
     let len: usize = head
         .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse().unwrap_or(0)))
+        .find_map(|l| {
+            l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse().unwrap_or(0))
+        })
         .unwrap_or(0);
     let mut body = buf[end..].to_vec();
     while body.len() < len {

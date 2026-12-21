@@ -81,10 +81,8 @@ fn limit_page_sends_retry_after() {
 #[test]
 fn block_page_window() {
     let s = Server::start(Config { block_after: 2, block_for: 2, ..Config::default() });
-    let got: Vec<(u16, bool)> = (0..5)
-        .map(|_| get(s.addr, "/block/x").unwrap())
-        .map(|g| (g.status, g.body.contains("Access denied")))
-        .collect();
+    let got: Vec<(u16, bool)> =
+        (0..5).map(|_| get(s.addr, "/block/x").unwrap()).map(|g| (g.status, g.body.contains("Access denied"))).collect();
     assert_eq!(got, vec![(404, false), (404, false), (200, true), (200, true), (404, false)]);
 }
 

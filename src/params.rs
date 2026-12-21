@@ -150,11 +150,7 @@ fn build(base: &str, cfg: &Config, pairs: &[(String, String)]) -> Request {
     let mut headers = cfg.headers.clone();
     match cfg.place {
         Where::Get => {
-            let url = if form.is_empty() {
-                url.to_string()
-            } else {
-                format!("{url}{}{form}", if url.contains('?') { '&' } else { '?' })
-            };
+            let url = if form.is_empty() { url.to_string() } else { format!("{url}{}{form}", if url.contains('?') { '&' } else { '?' }) };
             Request { method: "GET".into(), url, headers, body: None }
         }
         Where::Post => {
@@ -206,9 +202,8 @@ struct Baseline {
 impl Baseline {
     /// How `fp` differs from the baseline, or `None` if it looks like it.
     fn change(&self, fp: &Fingerprint) -> Option<String> {
-        let strong = !self.statuses.contains(&fp.status)
-            || !self.types.contains(&fp.content_type)
-            || !self.redirects.contains(&fp.redirect);
+        let strong =
+            !self.statuses.contains(&fp.status) || !self.types.contains(&fp.content_type) || !self.redirects.contains(&fp.redirect);
         let same = match &self.exact {
             Some(e) => e == fp,
             None => self.clusters.find(fp).is_some(),
@@ -243,7 +238,13 @@ async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<Baseline, S
     loop {
         match learn_with(s, base, cfg, size).await {
             Err(_) if size > 1 && s.stopped().is_none() => {
-                size = if size > 10 { 10 } else if size > 3 { 3 } else { 1 };
+                size = if size > 10 {
+                    10
+                } else if size > 3 {
+                    3
+                } else {
+                    1
+                };
             }
             other => return other,
         }
@@ -424,7 +425,13 @@ async fn confirm<S: Sender>(s: &S, base: &str, cfg: &Config, b: &Baseline, name:
     }
     // The controls count against the name only if they change the page the same way, and
     // most of the time: a rare banner that lands on one control is not "any name does this".
-    let kind = |c: &str| if c.starts_with("status") || c.starts_with("redirect") || c.starts_with("type") { c.to_string() } else { c.split(' ').next().unwrap_or("").to_string() };
+    let kind = |c: &str| {
+        if c.starts_with("status") || c.starts_with("redirect") || c.starts_with("type") {
+            c.to_string()
+        } else {
+            c.split(' ').next().unwrap_or("").to_string()
+        }
+    };
     let named_kind = how.as_deref().map(kind);
     let mut control = 0;
     for _ in 0..3 {
@@ -659,7 +666,9 @@ pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Conf
     if let Some(f) = first.found.first().cloned()
         && let Some(limit) = names_read(s, base, &cfg, &b, &f.name).await
     {
-        first.notes.push(format!("the page reads only about the first {limit} names of a request; the rest were asked again {limit} at a time"));
+        first
+            .notes
+            .push(format!("the page reads only about the first {limit} names of a request; the rest were asked again {limit} at a time"));
         cfg.chunk = limit;
         let left: Vec<String> = names.iter().filter(|n| !first.found.iter().any(|f| &f.name == *n)).cloned().collect();
         let mut again = pass(s, base, &left, &cfg, &b).await;
@@ -887,7 +896,7 @@ mod tests {
             }
             for (n, v) in &pairs {
                 match self.known.get(n.as_str()) {
-                    Some(Reaction::Reflect) => body.push_str(&format!(" value is {v} "), ),
+                    Some(Reaction::Reflect) => body.push_str(&format!(" value is {v} ")),
                     Some(Reaction::Status(c)) => status = *c,
                     Some(Reaction::Longer) => body.push_str(&" extra debugging output about the system ".repeat(30)),
                     None => {}
@@ -1068,7 +1077,17 @@ mod tests {
     async fn a_page_that_varies_a_lot_still_gives_the_right_answer() {
         // the content differs every time; `debug` answers 403 and is the only real name
         let names = list(200, &["debug"]);
-        for d in runs(60, || { let mut p = Page::new(&[("debug", Reaction::Status(403))]); p.varies = true; p }, &names).await {
+        for d in runs(
+            60,
+            || {
+                let mut p = Page::new(&[("debug", Reaction::Status(403))]);
+                p.varies = true;
+                p
+            },
+            &names,
+        )
+        .await
+        {
             assert_eq!(found(&d), vec![("debug", "status 200 -> 403")], "{d:?}");
             assert!(d.unanswered.is_empty() && d.not_tried == 0, "{d:?}");
         }
@@ -1077,7 +1096,17 @@ mod tests {
     #[tokio::test]
     async fn a_page_that_varies_a_lot_and_has_nothing_gives_nothing() {
         let names = list(200, &[]);
-        for d in runs(60, || { let mut p = Page::new(&[]); p.varies = true; p }, &names).await {
+        for d in runs(
+            60,
+            || {
+                let mut p = Page::new(&[]);
+                p.varies = true;
+                p
+            },
+            &names,
+        )
+        .await
+        {
             assert!(d.found.is_empty(), "{d:?}");
         }
     }
@@ -1085,7 +1114,17 @@ mod tests {
     #[tokio::test]
     async fn a_rare_random_banner_is_not_a_parameter() {
         let names = list(200, &[]);
-        for d in runs(150, || { let mut p = Page::new(&[]); p.banner = 0.08; p }, &names).await {
+        for d in runs(
+            150,
+            || {
+                let mut p = Page::new(&[]);
+                p.banner = 0.08;
+                p
+            },
+            &names,
+        )
+        .await
+        {
             assert!(d.found.is_empty(), "{d:?}");
         }
     }
@@ -1093,7 +1132,17 @@ mod tests {
     #[tokio::test]
     async fn a_real_parameter_is_still_found_next_to_a_rare_banner() {
         let names = list(200, &["debug"]);
-        for d in runs(60, || { let mut p = Page::new(&[("debug", Reaction::Status(500))]); p.banner = 0.08; p }, &names).await {
+        for d in runs(
+            60,
+            || {
+                let mut p = Page::new(&[("debug", Reaction::Status(500))]);
+                p.banner = 0.08;
+                p
+            },
+            &names,
+        )
+        .await
+        {
             assert_eq!(found(&d), vec![("debug", "status 200 -> 500")], "{d:?}");
         }
     }

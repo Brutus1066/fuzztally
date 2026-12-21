@@ -11,8 +11,8 @@ use tempfile::tempdir;
 
 /// Common words, none of which exist in the folders used here.
 const COMMON: &[&str] = &[
-    "index", "login", "backup", "config", "test", "old", "images", "css", "js", "static", "uploads",
-    "private", "secret", "dev", "staging", "api", "v1", "status", "health", "debug", "tmp", "data",
+    "index", "login", "backup", "config", "test", "old", "images", "css", "js", "static", "uploads", "private", "secret", "dev", "staging",
+    "api", "v1", "status", "health", "debug", "tmp", "data",
 ];
 
 fn run_in(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
@@ -22,11 +22,7 @@ fn run_in(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, Stri
         c.env(k, v);
     }
     let out = c.output().unwrap();
-    (
-        out.status.code().unwrap(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
@@ -387,7 +383,9 @@ fn words_reach_the_server_as_written_or_are_named_and_not_sent() {
     assert!(err.contains("1 word starts with /"), "{err}");
     assert!(out.contains("5 words: 0 found, 5 not found"), "{out}");
     let lines: BTreeSet<String> = seen.lock().unwrap().iter().cloned().collect();
-    for want in ["GET /api-docs HTTP/1.1", "GET /Program%20Files HTTP/1.1", "GET /%20../ HTTP/1.1", "GET /a..b HTTP/1.1", "GET /x?y=1 HTTP/1.1"] {
+    for want in
+        ["GET /api-docs HTTP/1.1", "GET /Program%20Files HTTP/1.1", "GET /%20../ HTTP/1.1", "GET /a..b HTTP/1.1", "GET /x?y=1 HTTP/1.1"]
+    {
         assert!(lines.contains(want), "{want} not in {lines:?}");
     }
     // nothing outside the folder, nothing with a doubled slash, nothing cut short
@@ -418,7 +416,8 @@ fn extensions_and_lists_from_the_seclists_folder() {
     }
     assert!(!lines.iter().any(|l| l.contains("admin/.")), "{lines:?}");
     // not found anywhere: the error says where it looked
-    let (code, _, err) = run_in(d.path(), &["-u", "http://127.0.0.1:9/TALLY", "-w", "Discovery/none.txt"], &[("SECLISTS", sec.to_str().unwrap())]);
+    let (code, _, err) =
+        run_in(d.path(), &["-u", "http://127.0.0.1:9/TALLY", "-w", "Discovery/none.txt"], &[("SECLISTS", sec.to_str().unwrap())]);
     assert_eq!(code, 1);
     assert!(err.contains("SECLISTS"), "{err}");
 }

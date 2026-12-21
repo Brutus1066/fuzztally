@@ -10,11 +10,7 @@ use tempfile::tempdir;
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_fuzztally")).current_dir(dir).args(args).output().unwrap();
-    (
-        out.status.code().unwrap(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn wordlist(dir: &Path, words: &[&str]) -> String {
@@ -198,9 +194,7 @@ fn mcp_scans_allowed_sites_only() {
     let s = Server::start(Config::default());
     let other = Server::start(Config::default());
     let url = s.url("/cr/TALLY");
-    let call = |id: u32, args: serde_json::Value| {
-        serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"scan","arguments":args}})
-    };
+    let call = |id: u32, args: serde_json::Value| serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"scan","arguments":args}});
     let meta = |v: &str| serde_json::json!({"io.modelcontextprotocol/protocolVersion":v,"io.modelcontextprotocol/clientCapabilities":{}});
     let r = mcp(
         &["--allow", &s.url("")],

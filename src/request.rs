@@ -31,11 +31,7 @@ impl Template {
         Request {
             method: substitute(&self.method, assignment),
             url: substitute(&self.url, assignment),
-            headers: self
-                .headers
-                .iter()
-                .map(|(k, v)| (substitute(k, assignment), substitute(v, assignment)))
-                .collect(),
+            headers: self.headers.iter().map(|(k, v)| (substitute(k, assignment), substitute(v, assignment))).collect(),
             body: self.body.as_deref().map(|b| substitute(b, assignment)),
         }
     }
@@ -43,9 +39,7 @@ impl Template {
 
 /// Parses `Name: value`. The name must be non-empty with no spaces.
 pub fn parse_header(raw: &str) -> Result<(String, String), String> {
-    let (name, value) = raw
-        .split_once(':')
-        .ok_or_else(|| format!("header '{raw}' needs the form 'Name: value'"))?;
+    let (name, value) = raw.split_once(':').ok_or_else(|| format!("header '{raw}' needs the form 'Name: value'"))?;
     let name = name.trim();
     if name.is_empty() || name.contains(char::is_whitespace) {
         return Err(format!("header '{raw}' has an empty or invalid name"));

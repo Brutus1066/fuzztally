@@ -30,7 +30,11 @@ fn server(real: &'static [&'static str]) -> (u16, Arc<Mutex<Vec<String>>>) {
                 } else {
                     ("404 Not Found", "nothing here")
                 };
-                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
             });
         }
     });
@@ -121,7 +125,11 @@ fn it_works_over_tls_too() {
                 }
                 let body = if ok { "the real page: secret admin things." } else { "nothing here" };
                 let status = if ok { "200 OK" } else { "404 Not Found" };
-                let _ = write!(tls, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    tls,
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = tls.flush();
                 sc.send_close_notify();
                 let _ = sc.complete_io(&mut tcp);
