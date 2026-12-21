@@ -5,6 +5,7 @@ use super::live::{Live, StatusLine};
 use super::report::{Out, print_folder};
 use super::text::{plural, thousands};
 use fuzztally::cli::Args;
+use fuzztally::compare::{self, Baseline};
 use fuzztally::engine::{self, Options, Outcome, Progress};
 use fuzztally::filter::Filter;
 use fuzztally::harvest;
@@ -21,6 +22,10 @@ pub struct Scan<'a> {
     pub plan: Plan,
     pub opts: Options,
     pub out: Out,
+    /// Every marker is in the URL, so a hit's URL says which words it was.
+    pub url_shows_words: bool,
+    /// The earlier report given with --compare.
+    pub baseline: Option<Baseline>,
     pub started: Instant,
     /// Requests spent reading the site before the scan (`--target-words`, `--crawl`).
     pub setup_requests: u64,
@@ -110,14 +115,12 @@ fn options(args: &Args, plan: &Plan, progress: Arc<Progress>, started: Instant) 
 fn with_live_hits(
     opts: Options,
     args: &Args,
-    plan: &Plan,
+    url_shows_words: bool,
     filter: &Filter,
     status: Option<&Arc<StatusLine>>,
 ) -> (Options, Option<Arc<Live>>) {
     let Some(status) = status.filter(|_| !args.no_live) else { return (opts, None) };
-    // a hit's word may be left out of a live line only when every marker is in the URL
-    let markers_in_url = plan.connect.is_none() && plan.specs.iter().all(|s| plan.template.url.contains(&s.name));
-    let live = Arc::new(Live { url_has_marker: markers_in_url, ..Live::default() });
+    let live = Arc::new(Live { url_has_marker: url_shows_words, ..Live::default() });
     let (announcer, status, filter) = (live.clone(), status.clone(), filter.clone());
     let on_hit = engine::LiveHit::new(move |r| {
         let Outcome::Found(h) = &r.outcome else { return };
@@ -134,6 +137,13 @@ fn params_list(args: &Args) -> Result<Option<String>, String> {
         Some("") => Ok(Some(fuzztally::params::BUILT_IN.to_string())),
         Some(path) => std::fs::read_to_string(path).map(Some).map_err(|e| format!("--params: could not read {path}: {e}")),
     }
+}
+
+/// The `--compare` report, read before anything is sent.
+fn read_baseline(args: &Args, needs_input: bool) -> Result<Option<Baseline>, String> {
+    let Some(path) = &args.compare else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--compare: could not read {path}: {e}"))?;
+    compare::parse(&text, needs_input).map(Some).map_err(|e| format!("--compare: {path}: {e}"))
 }
 
 /// Mistakes that are reported before anything is sent.
@@ -282,8 +292,11 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
     let status = (!args.quiet && !args.silent && std::io::stderr().is_terminal()).then(|| StatusLine::new(progress.clone()));
     let opts = options(args, &plan, progress, started)?;
     let url_has_marker = plan.connect.is_none() && plan.specs.iter().any(|s| plan.template.url.contains(&s.name));
-    let (opts, live) = with_live_hits(opts, args, &plan, &filter, status.as_ref());
+    let url_shows_words = plan.specs.iter().all(|s| plan.template.url.contains(&s.name));
+    // with --vhost the live line has to name the word: its URL is the server's
+    let (opts, live) = with_live_hits(opts, args, url_shows_words && plan.connect.is_none(), &filter, status.as_ref());
     let params = params_list(args)?;
+    let baseline = read_baseline(args, !url_shows_words)?;
     check(args, &opts)?;
 
     let extra = resume_extra(args, &plan.targets);
@@ -306,7 +319,7 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
         for w in &f.report.warnings {
             eprintln!("note: {w}");
         }
-        print_folder(f, url_has_marker, show_headers, out);
+        print_folder(f, url_has_marker, url_shows_words, show_headers, out);
         if let Some(live) = &live {
             live.settle(f);
         }
@@ -316,6 +329,6 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
         s.finish(t);
     }
     let run = result?;
-    let scan = Scan { args, plan, opts, out, started, setup_requests, added, carried, resume_path, plan_id };
+    let scan = Scan { args, plan, opts, out, url_shows_words, baseline, started, setup_requests, added, carried, resume_path, plan_id };
     Ok((scan, run, params))
 }

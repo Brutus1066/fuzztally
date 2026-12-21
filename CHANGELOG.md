@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- `--compare old.json` shows what is new, changed or gone since an earlier scan. A page is gone only when this scan asked for it and got the not-found answer; one that timed out, was not asked or is hidden by a filter is listed as unknown. Exit code 3 when something changed. A report that was compared against is not replaced by an unfinished scan.
+- Fixed: with the marker in the body or a header, every hit has the same URL, and all but the first were left out of `-o` files and `--brief` (the screen showed them all). Present since 0.6.0. Each such hit now also has `input`, the words that gave it, in JSON, CSV (a new last column), Markdown, `--jsonl`, `--brief` and the table.
+- Fixed: a scan that stopped unfinished wrote `fuzztally.resume` over whatever was there, including what was left of a different scan. It now keeps that file and writes `fuzztally-2.resume`.
+- The code is formatted with rustfmt (checked in CI), and the program's `main` and argument preparation are split into named steps. The same 40 scans, run with 0.8.0 and with the split code, gave identical output, files and exit codes.
+
 ## 0.8.0
 
 - Unfinished words now say why: `unfinished_causes` (blocked, rate limited, timed out, connection trouble, target changed, scan stopped, unstable, not tried), in the summary line (`unfinished: 20 words (80% blocked, ...)`), in `-o` JSON and in `--brief`.

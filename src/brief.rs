@@ -45,6 +45,7 @@ fn finding(first: &Record, same: &[&Record]) -> Value {
     m.insert("priority".into(), json!(priority_name(first.priority)));
     m.insert("status".into(), json!(first.status));
     m.insert("url".into(), json!(first.url));
+    put(&mut m, "input", json!(first.input));
     if first.method != "GET" {
         m.insert("method".into(), json!(first.method));
     }
@@ -64,7 +65,11 @@ fn finding(first: &Record, same: &[&Record]) -> Value {
         m.insert("confirmed".into(), json!(false));
     }
     if !same.is_empty() {
-        let urls: Vec<&str> = same.iter().take(MAX_SAME).map(|r| r.url.as_str()).collect();
+        let urls: Vec<String> = same
+            .iter()
+            .take(MAX_SAME)
+            .map(|r| if r.input.is_empty() { r.url.clone() } else { format!("{}  [{}]", r.url, r.input.join(" ")) })
+            .collect();
         m.insert("same_answer".into(), json!(urls));
         if same.len() > MAX_SAME {
             m.insert("same_answer_more".into(), json!(same.len() - MAX_SAME));
@@ -94,6 +99,7 @@ pub fn render(s: &Summary, records: &[Record], unfinished: &[String], notes: &[S
     let complete = s.stopped.is_none() && s.unanswered + s.unstable + s.not_tried == 0 && unfinished.is_empty();
     doc.insert("complete".into(), json!(complete));
     put(&mut doc, "stopped", json!(s.stopped));
+    put(&mut doc, "compare", json!(s.compare));
     let mut counts = Map::new();
     for (k, v) in [
         ("words", s.words as u64),

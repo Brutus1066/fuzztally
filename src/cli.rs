@@ -260,6 +260,11 @@ pub struct Args {
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,
 
+    /// Show what is new, changed or gone since an earlier scan, given its JSON report (-o).
+    /// Exit code 3 when something is
+    #[arg(long, value_name = "FILE", conflicts_with = "resume")]
+    pub compare: Option<String>,
+
     /// Output file format (default: from the file extension, else json)
     #[arg(long, value_enum)]
     pub format: Option<Format>,

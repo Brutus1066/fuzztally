@@ -118,6 +118,20 @@ pub struct Saved {
 
 /// `id` comes from `plan_id` before any added words; `total` is the wordlist size with
 /// them.
+/// Where a new scan saves what is left: `path`, unless a file there holds the leftovers of
+/// a different scan (or is not a resume file at all). Then `path` with a number.
+pub fn free_path(path: &str, id: &str) -> String {
+    let ours = |p: &str| match fs::read_to_string(p) {
+        Ok(text) => parse(p, &text).is_ok_and(|(other, _, _)| other == id),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let (stem, ext) = path.rsplit_once('.').unwrap_or((path, "resume"));
+    std::iter::once(path.to_string())
+        .chain((2..100).map(|n| format!("{stem}-{n}.{ext}")))
+        .find(|p| ours(p))
+        .unwrap_or_else(|| format!("{stem}-{id}.{ext}"))
+}
+
 pub fn write(path: &str, id: &str, total: usize, saved: &Saved) -> std::io::Result<()> {
     let mut out = format!("{HEADER}\nplan {id}\ntotal {total}\n");
     for w in &saved.added {

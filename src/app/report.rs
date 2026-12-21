@@ -31,8 +31,9 @@ pub enum Out {
 }
 
 /// A hit as it is written to the result files.
-pub fn record(r: &WordResult, h: &Hit, kind: JobKind) -> Record {
+pub fn record(r: &WordResult, h: &Hit, kind: JobKind, url_shows_words: bool) -> Record {
     Record {
+        input: if url_shows_words { vec![] } else { r.words.clone() },
         priority: insight::priority(h.status, &h.facts),
         tags: h.facts.tags.clone(),
         tech: h.facts.tech.clone(),
@@ -93,7 +94,7 @@ pub fn print_params(d: &Discovery, out: Out) {
 }
 
 /// The hits of one finished folder, in the form standard output is meant to take.
-pub fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, out: Out) {
+pub fn print_folder(f: &FolderReport, url_has_marker: bool, url_shows_words: bool, show_header: bool, out: Out) {
     let mut stdout = std::io::stdout().lock();
     match out {
         Out::Table => {}
@@ -101,7 +102,7 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, o
         Out::Brief => return,
         Out::Jsonl => {
             for (r, h) in f.shown_hits() {
-                let _ = writeln!(stdout, "{}", output::json_line(&record(r, h, f.kind)));
+                let _ = writeln!(stdout, "{}", output::json_line(&record(r, h, f.kind, url_shows_words)));
             }
             let _ = stdout.flush();
             return;
@@ -124,9 +125,16 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, show_header: bool, o
         }
     }
     let hits: Vec<_> = f.shown_hits().collect();
-    let width = hits.iter().map(|(r, _)| plain(&label(url_has_marker, r)).chars().count()).max().unwrap_or(0).min(60);
+    let name = |r: &WordResult| {
+        let mut name = label(url_has_marker, r);
+        if url_has_marker && !url_shows_words {
+            name.push_str(&format!("  [{}]", r.words.join(" ")));
+        }
+        plain(&name)
+    };
+    let width = hits.iter().map(|(r, _)| name(r).chars().count()).max().unwrap_or(0).min(60);
     for (r, h) in hits {
-        let mut line = format!("{:<3}  {:<width$}  {:>8}", h.status, plain(&label(url_has_marker, r)), size(h.raw_len));
+        let mut line = format!("{:<3}  {:<width$}  {:>8}", h.status, name(r), size(h.raw_len));
         if let Some(to) = &h.redirect {
             line.push_str(&format!("  -> {}", plain(to)));
         }
@@ -248,12 +256,17 @@ pub fn totals(scan: &Scan, run: &Run) -> Totals {
         retried += t.retried;
         stopped = stopped.or_else(|| f.report.stopped.clone());
         for (r, h) in f.shown_hits() {
-            records.push(record(r, h, f.kind));
+            records.push((
+                format!("{:?}", (&r.request.method, &r.request.url, &r.request.headers, &r.request.body)),
+                record(r, h, f.kind, scan.url_shows_words),
+            ));
         }
     }
     // --recursion and --crawl can both reach a page; it is listed once
     let mut listed = std::collections::HashSet::new();
-    records.retain(|r| listed.insert((r.method.clone(), r.url.clone())));
+    // Told apart by the whole request: with the word in the body or a header, every hit has the same URL.
+    records.retain(|(sent, _)| listed.insert(sent.clone()));
+    let records = records.into_iter().map(|(_, r)| r).collect();
     sum.stopped = stopped.or_else(|| run.stopped.clone());
     Totals { summary: sum, records, copy_names, kinds, retried }
 }

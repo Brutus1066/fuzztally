@@ -463,6 +463,15 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
 
     // 0.4: a JSON login that only knows the user "admin"; anything else is refused with
     // the name reflected back. Only POST is taken.
+    // A form with two accounts that answer differently: the URL is the same for every word.
+    if path == "/form" && req.method == "POST" {
+        return Some(match req.body {
+            "user=admin" => reply(200, "text/html", "<title>Panel</title><p>welcome, administrator of the whole site</p>\n".into()),
+            "user=root" => redirect("/home"),
+            _ => reply(401, "text/html", "<p>no such user</p>\n".into()),
+        });
+    }
+
     if path == "/rq/login" {
         if req.method != "POST" {
             return Some(reply(405, "text/plain", "post only\n".into()));

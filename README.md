@@ -4,7 +4,7 @@
 
 A web content-discovery fuzzer in Rust. You put a marker word anywhere in a request, it tries every word in your wordlists, and it tells you what happened to **every** word: found, not found, or still unfinished. Nothing is dropped without a message.
 
-It also says what it found: technology, login and upload forms, exposed `.env` or `.git` files, secrets (by kind, never by value) and API endpoints. It can follow what pages and scripts link to, and AI agents can run it through its built-in [MCP server](#for-ai-agents).
+It also says what it found: technology, login and upload forms, exposed `.env` or `.git` files, secrets (by kind, never by value) and API endpoints. It can follow what pages and scripts link to, tell you what changed since your last scan, and AI agents can run it through its built-in [MCP server](#for-ai-agents).
 
 Use it only on sites you own or are allowed to test. It has no way around firewalls, rate limits or logins, and it slows down when a site pushes back.
 
@@ -100,13 +100,14 @@ Other things you can do:
 | `--match`, `--filter` | show or hide hits with an expression: `--filter 'status = 403 and size = 243'` |
 | `--mc --fc --fs --fw --fl --fr` | the usual short forms: status, size, word and line counts, body regex |
 | `-o hits.json` | write results as JSON, CSV or Markdown (by extension, or `--format`) |
+| `--compare old.json` | show what is new, changed or gone since an earlier scan (see below) |
 | `--explain` | list the kinds of not-found page it learned, the hits that were taken back (with the evidence), and one line on how much it had to adapt |
 | `--resume FILE` | finish what an earlier scan left over, `--recursion` and `--backups` included |
 | `-t`, `--timeout`, `--retries` | threads (20), seconds per reply (10), retry rounds (3) |
 
 Filter fields: `status`, `size`, `words`, `lines`, `time` (milliseconds the reply took), `type`, `title`, `redirect`, `body`, `word`, and `header.NAME` for any reply header. A header that is not there is empty, so `--match 'header.x-frame-options = ""'` finds pages without one. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets; `not` binds tightest, then `and`, then `or`. Hidden hits are still counted, and the summary says how many.
 
-Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped.
+Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished, `3` with `--compare` only: every word was answered and something is new, changed or gone. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped. If that file already holds what is left of a different scan, it is kept and the new one goes to `fuzztally-2.resume`.
 
 Words added by `--target-words` are scanned and counted like your own, and kept in the resume file, so a resumed scan uses the same words. Old-copy names are counted too, and the summary says how many there were. Proxy settings in the environment (`HTTP_PROXY` and the like) are not used: requests go where the URL says, or through `-x`.
 
@@ -118,7 +119,20 @@ Read from the reply that was already received, so it costs no requests:
 - **Technology** from the `Server`, `X-Powered-By` and generator fields and from cookie names.
 - **Forms** with their method, action and field names, **parameter names** seen in links, and the **endpoints** of an OpenAPI or Swagger description, in JSON or YAML.
 
-The table shows the tags; JSON output has all of it, with a priority of `high`, `medium` or `low`. A tag is a lead to check, not a proven vulnerability.
+The table shows the tags; JSON output has all of it, with a priority of `high`, `medium` or `low`. When the marker is in the body or a header, every hit has the same URL, so each also carries the words that gave it (`input`). A tag is a lead to check, not a proven vulnerability.
+
+## What changed since last time
+
+Save a report with `-o`, and give it to a later run of the same command with `--compare`:
+
+```
+fuzztally -u https://your-site/TALLY -w words.txt -o monday.json
+fuzztally -u https://your-site/TALLY -w words.txt --compare monday.json -o tuesday.json
+```
+
+After the hits it lists what is **new**, what **changed** (status, redirect, title, tags, or a size difference of more than 32 bytes and 5%), and what is **gone**. "Gone" means this scan asked and got the site's not-found answer. A page that could not be asked (a timeout, a block, the time limit), is no longer in your wordlist, or is hidden by your filters is listed as **unknown**, with the reason, so an outage does not read as pages being removed. It reports what the site answered, though: if every address now gets one page (a new login wall, or a block page served to the whole scan), fuzztally learns that page as not-found and the old hits show as gone. Look at why before acting on a long list. The same lists are in `-o` JSON and `--brief` as `compare`.
+
+In a scheduled job, exit code `3` means something changed and `2` means the scan is unfinished. `--compare base.json -o base.json` keeps one file up to date; it is left as it was when the scan is unfinished.
 
 ## Checking your own site for files that should not be there
 

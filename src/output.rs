@@ -28,6 +28,8 @@ impl Format {
 pub struct Record {
     pub method: String,
     pub url: String,
+    /// The words sent, when the URL does not show them (a marker in the body or a header).
+    pub input: Vec<String>,
     pub status: u16,
     pub size: usize,
     pub words: usize,
@@ -68,6 +70,8 @@ pub struct Summary {
     pub requests: u64,
     pub folders: usize,
     pub stopped: Option<String>,
+    /// The `--compare` result, as it goes into the report.
+    pub compare: Option<Value>,
     /// Every target, when more than one was scanned.
     pub targets: Vec<String>,
     /// Why the words that are not settled are not.
@@ -201,7 +205,7 @@ pub fn render(format: Format, summary: &Summary, records: &[Record]) -> String {
 }
 
 fn record_json(r: &Record) -> serde_json::Value {
-    json!({
+    let mut doc = json!({
         "method": r.method,
         "url": r.url,
         "status": r.status,
@@ -222,7 +226,11 @@ fn record_json(r: &Record) -> serde_json::Value {
         "api": r.api.iter().map(|e| json!({ "method": e.method, "path": e.path, "params": e.params })).collect::<Vec<_>>(),
         "found_by": r.found_by,
         "found_params": r.found_params.iter().map(|(n, how)| json!({ "name": n, "how": how })).collect::<Vec<_>>(),
-    })
+    });
+    if !r.input.is_empty() {
+        doc["input"] = json!(r.input);
+    }
+    doc
 }
 
 pub fn form_json(f: &Form) -> serde_json::Value {
@@ -259,6 +267,9 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
         },
         "results": results,
     });
+    if let Some(c) = &s.compare {
+        doc["compare"] = c.clone();
+    }
     if !s.targets.is_empty() {
         doc["targets"] = json!(s.targets);
     }
@@ -278,7 +289,8 @@ fn csv_cell(cell: &str) -> String {
 }
 
 fn csv(records: &[Record]) -> String {
-    let mut out = String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms,priority,tags,found_params\r\n");
+    let mut out =
+        String::from("status,method,url,size,words,lines,type,title,redirect,confirmed,time_ms,priority,tags,found_params,input\r\n");
     for r in records {
         let cells = [
             r.status.to_string(),
@@ -295,6 +307,7 @@ fn csv(records: &[Record]) -> String {
             priority_name(r.priority).to_string(),
             r.tags.join(" "),
             r.found_params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(" "),
+            defuse(&r.input.join(" ")),
         ];
         out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
         out.push_str("\r\n");
@@ -320,7 +333,7 @@ fn markdown(s: &Summary, records: &[Record]) -> String {
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
             r.status,
-            md_cell(&r.url),
+            md_cell(&if r.input.is_empty() { r.url.clone() } else { format!("{}  [{}]", r.url, r.input.join(" ")) }),
             r.size,
             md_cell(r.title.as_deref().unwrap_or("")),
             md_cell(r.redirect.as_deref().unwrap_or("")),

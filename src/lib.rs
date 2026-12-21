@@ -3,6 +3,7 @@ pub mod cause;
 pub mod challenge;
 pub mod cli;
 pub mod cluster;
+pub mod compare;
 pub mod cookies;
 pub mod encode;
 pub mod engine;

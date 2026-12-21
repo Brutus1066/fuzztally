@@ -3,8 +3,9 @@
 
 use super::report::{Out, Totals, print_params, say};
 use super::scan::Scan;
-use super::text::{plural, thousands};
+use super::text::{plain, plural, thousands};
 use fuzztally::brief;
+use fuzztally::compare::{self, Key, Now};
 use fuzztally::engine::{self, Outcome};
 use fuzztally::output::{self, Format, Record};
 use fuzztally::resume::{self, Saved, SavedJob, State};
@@ -73,6 +74,38 @@ fn params(scan: &Scan, records: &mut [Record], list: &str) -> bool {
     false
 }
 
+/// How this scan ended for a hit of the earlier one that it did not report.
+fn fate(scan: &Scan, run: &Run, key: &Key) -> Now {
+    let mut fate = Now::NotAsked;
+    for r in run.folders.iter().flat_map(|f| &f.report.results) {
+        if r.request.url != key.url || r.request.method != key.method || (!scan.url_shows_words && r.words != key.input) {
+            continue;
+        }
+        match &r.outcome {
+            // one request can be part of several jobs; a definite answer wins
+            Outcome::NotFound { .. } => return Now::NotFound,
+            Outcome::Found(_) => fate = Now::Hidden,
+            Outcome::Unanswered(why) => fate = Now::Unanswered(format!("unanswered: {why}")),
+            Outcome::Unstable => fate = Now::Unanswered("unstable".into()),
+            Outcome::NotTried => fate = Now::Unanswered("not tried: the scan stopped first".into()),
+        }
+    }
+    fate
+}
+
+/// `--compare`: prints the difference and adds it to the report. True when something is
+/// new, changed or gone.
+fn compare_with(scan: &Scan, run: &Run, totals: &mut Totals) -> bool {
+    let (Some(base), Some(path)) = (&scan.baseline, &scan.args.compare) else { return false };
+    if !base.target.is_empty() && base.target != totals.summary.target {
+        eprintln!("note: {path} is a scan of {}, not of this target", plain(&base.target));
+    }
+    let diff = compare::diff(base, &totals.records, |key| fate(scan, run, key));
+    say(scan.out, diff.text(path, plain).trim_end());
+    totals.summary.compare = Some(diff.json(path));
+    diff.is_changed()
+}
+
 /// `--replay-proxy`: each hit shown, sent once through the proxy.
 fn replay(scan: &Scan, run: &Run) {
     if let Some(rp) = &scan.args.replay_proxy {
@@ -111,9 +144,22 @@ fn print_brief(scan: &Scan, run: &Run, totals: &Totals) {
     let _ = std::io::stdout().flush();
 }
 
+/// Two names for one file, such as `base.json` and `./base.json`.
+fn same_file(a: &str, b: &str) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// `-o`: writes the hits to a file. False when it could not be written.
 fn write_output(scan: &Scan, totals: &Totals) -> bool {
     let Some(path) = &scan.args.output else { return true };
+    // An unfinished scan would drop hits from the report it was compared with.
+    let sum = &totals.summary;
+    if scan.args.compare.as_deref().is_some_and(|c| same_file(c, path))
+        && (sum.stopped.is_some() || sum.unanswered + sum.unstable + sum.not_tried > 0)
+    {
+        eprintln!("note: {path} was left as it is: this scan is unfinished, and writing it would lose earlier hits");
+        return true;
+    }
     let format = scan.args.format.or_else(|| Format::from_path(path)).unwrap_or(Format::Json);
     match std::fs::write(path, output::render(format, &totals.summary, &totals.records)) {
         Ok(()) => {
@@ -129,7 +175,7 @@ fn write_output(scan: &Scan, totals: &Totals) -> bool {
 
 /// Saves what is left to do (or removes the resume file that is now used up) and gives
 /// the exit code: 1 a file could not be written, 2 something is unfinished, else 0.
-fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool) -> ExitCode {
+fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool, changed: bool) -> ExitCode {
     // Every job, in the order a resume needs: the URL given first.
     let mut jobs: Vec<SavedJob> = scan.carried.clone();
     for f in &run.folders {
@@ -148,12 +194,11 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool) -> E
         if scan.args.resume.is_some() && std::fs::remove_file(&scan.resume_path).is_ok() {
             eprintln!("every word has an answer now; removed {}", scan.resume_path);
         }
-        return if write_failed {
-            ExitCode::from(1)
-        } else if params_left {
-            ExitCode::from(2)
-        } else {
-            ExitCode::SUCCESS
+        return match (write_failed, params_left, changed) {
+            (true, ..) => ExitCode::from(1),
+            (_, true, _) => ExitCode::from(2),
+            (_, _, true) => ExitCode::from(3),
+            _ => ExitCode::SUCCESS,
         };
     }
     for f in &run.folders {
@@ -169,14 +214,22 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool) -> E
     }
     let left: usize = jobs.iter().map(|j| j.left(scan.plan.total)).sum();
     let saved = Saved { added: scan.added.clone(), jobs };
-    match resume::write(&scan.resume_path, &scan.plan_id, scan.plan.total, &saved) {
+    // never write over what another scan left over
+    let resume_path = match &scan.args.resume {
+        Some(path) => path.clone(),
+        None => resume::free_path(&scan.resume_path, &scan.plan_id),
+    };
+    if resume_path != scan.resume_path {
+        eprintln!("note: {} holds what is left of another scan, so it was not overwritten", scan.resume_path);
+    }
+    match resume::write(&resume_path, &scan.plan_id, scan.plan.total, &saved) {
         Ok(()) => eprintln!(
             "{} still to do, saved to {1}; run the same command with --resume {1} to finish them",
             plural(left, "word", "words"),
-            scan.resume_path
+            resume_path
         ),
         Err(e) => {
-            eprintln!("error: could not write {}: {e}", scan.resume_path);
+            eprintln!("error: could not write {resume_path}: {e}");
             return ExitCode::from(1);
         }
     }
@@ -185,10 +238,11 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool) -> E
 
 pub fn finish(scan: &Scan, run: &Run, totals: &mut Totals, params_names: Option<&str>) -> ExitCode {
     let params_left = params_names.is_some_and(|list| params(scan, &mut totals.records, list));
+    let changed = compare_with(scan, run, totals);
     replay(scan, run);
     if scan.out == Out::Brief {
         print_brief(scan, run, totals);
     }
     let write_failed = !write_output(scan, totals);
-    save_rest(scan, run, params_left, write_failed)
+    save_rest(scan, run, params_left, write_failed, changed)
 }
