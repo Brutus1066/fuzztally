@@ -1,6 +1,7 @@
 //! Turns the command line into a checked scan plan, before any request is sent.
 
 use crate::cli::Args;
+use crate::encode::Encoder;
 use crate::marker::{self, WordlistSpec};
 use crate::request::{self, Template};
 use crate::wordlist::{self, Combos, Wordlist};
@@ -73,22 +74,9 @@ fn stdin_list(ignore_comments: bool) -> Result<Wordlist, String> {
     Ok(list)
 }
 
-pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
-    if !marker::is_valid_name(&args.marker) {
-        return Err(marker::MarkerError::InvalidName(args.marker.clone()).into());
-    }
-
-    let specs: Vec<WordlistSpec> = args.wordlists.iter().map(|w| WordlistSpec::parse(w, &args.marker)).collect();
-    marker::check_names(&specs)?;
-    if specs.iter().filter(|s| s.path == "-").count() > 1 {
-        return Err("only one wordlist can be read from standard input (-w -)".into());
-    }
-
-    if args.scheme.is_some() && args.request.is_none() {
-        return Err("--scheme is only for --request; with -u the URL already says http or https".into());
-    }
-    let mut warnings = Vec::new();
-    let mut template = match &args.request {
+/// The request to build from: a saved one (`--request`), or one put together from the options.
+fn base_template(args: &Args, warnings: &mut Vec<String>) -> Result<Template, String> {
+    Ok(match &args.request {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read request file '{path}': {e}"))?;
             let (t, dropped) = request::parse_raw(&text, args.scheme.as_deref().unwrap_or("https")).map_err(|e| format!("{path}: {e}"))?;
@@ -107,19 +95,19 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             headers: vec![],
             body: args.data.clone(),
         },
-    };
-    let mut targets = match &args.request {
-        Some(_) => vec![template.url.clone()],
-        None => target_list(args)?,
-    };
-    for u in &targets {
+    })
+}
+
+/// Every target must be an HTTP URL; several must differ only in the part before the path.
+fn check_targets(targets: &[String], specs: &[WordlistSpec]) -> Result<(), Box<dyn std::error::Error>> {
+    for u in targets {
         if !(u.starts_with("http://") || u.starts_with("https://")) {
             return Err(format!("the URL '{u}' must start with http:// or https://").into());
         }
     }
     if targets.len() > 1 {
         let rest = after_origin(&targets[0]);
-        for u in &targets {
+        for u in targets {
             if after_origin(u) != rest {
                 return Err(format!(
                     "with several targets, each must have the same path after the host: '{}' and '{u}' differ; scan different paths separately",
@@ -133,43 +121,36 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
             }
         }
     }
-    template.url = targets[0].clone();
-    for h in &args.headers {
-        template.headers.push(request::parse_header(h)?);
-    }
-    let connect = match &args.vhost {
-        Some(domain) => {
-            if targets.len() > 1 {
-                return Err("--vhost takes one -u: the server to connect to".into());
-            }
-            if template.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-                return Err("--vhost sets the Host header itself; remove -H Host".into());
-            }
-            if specs.len() != 1 || specs[0].name != args.marker {
-                return Err("--vhost takes one wordlist of names".into());
-            }
-            let (url, connect) = vhost_target(&targets[0], domain, &args.marker)?;
-            // jobs are built from the target list, so it has to carry the marker too
-            targets[0] = url.clone();
-            template.url = url;
-            Some(connect)
-        }
-        None => None,
-    };
-    if let Some(c) = &args.cookie {
-        set_header(&mut template.headers, "Cookie", c);
-    }
-    if let Some(a) = &args.user_agent {
-        set_header(&mut template.headers, "User-Agent", a);
-    }
-    let url = template.url.clone();
+    Ok(())
+}
 
-    for s in &specs {
-        if !template.uses(&s.name) {
-            return Err(marker::MarkerError::NotInRequest(s.name.clone()).into());
-        }
+/// `--vhost`: puts the marker in front of the domain and says where to connect.
+fn apply_vhost(
+    args: &Args,
+    specs: &[WordlistSpec],
+    template: &mut Template,
+    targets: &mut [String],
+) -> Result<Option<Connect>, Box<dyn std::error::Error>> {
+    let Some(domain) = &args.vhost else { return Ok(None) };
+    if targets.len() > 1 {
+        return Err("--vhost takes one -u: the server to connect to".into());
     }
+    if template.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        return Err("--vhost sets the Host header itself; remove -H Host".into());
+    }
+    if specs.len() != 1 || specs[0].name != args.marker {
+        return Err("--vhost takes one wordlist of names".into());
+    }
+    let (url, connect) = vhost_target(&targets[0], domain, &args.marker)?;
+    // jobs are built from the target list, so it has to carry the marker too
+    targets[0] = url.clone();
+    template.url = url;
+    Ok(Some(connect))
+}
 
+/// The options that build further URLs need the marker in a known place.
+fn check_modes(args: &Args, specs: &[WordlistSpec], template: &Template) -> Result<(), Box<dyn std::error::Error>> {
+    let url = &template.url;
     if args.crawl {
         if !(template.method.eq_ignore_ascii_case("GET") || template.method.eq_ignore_ascii_case("HEAD")) || template.body.is_some() {
             return Err(
@@ -199,11 +180,11 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         if specs.len() != 1 {
             return Err("--backups works with one wordlist; the old-copy names are built from the files it finds".into());
         }
-        if !in_path(&url, &specs[0].name) {
+        if !in_path(url, &specs[0].name) {
             return Err(format!("--backups needs the marker in the path of the URL, like https://site.test/{}", specs[0].name).into());
         }
     }
-    if args.target_words && !specs.iter().any(|s| whole_path_part(&url, &s.name)) {
+    if args.target_words && !specs.iter().any(|s| whole_path_part(url, &s.name)) {
         return Err(format!(
             "--target-words needs a marker as a whole part of the path, like https://site.test/{}/ or https://site.test/{}",
             specs[0].name, specs[0].name
@@ -211,24 +192,25 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         .into());
     }
 
-    let extensions = match &args.extensions {
-        Some(e) => extension_list(e)?,
-        None => vec![],
-    };
-    let ext_list = if extensions.is_empty() {
-        None
-    } else if args.mode == wordlist::Mode::Pitchfork {
-        return Err("-e cannot be used with --mode pitchfork: the extra words would pair with the wrong words of the other lists".into());
-    } else {
-        match specs.iter().position(|s| s.name == args.marker) {
-            Some(i) => Some(i),
-            None => {
-                return Err(format!("-e adds extensions to the list of the marker '{}', but no wordlist uses it", args.marker).into());
-            }
-        }
-    };
+    Ok(())
+}
 
-    let mut encoders: Vec<Option<Vec<crate::encode::Encoder>>> = vec![None; specs.len()];
+/// `-e`: the extensions, and which list they are added to.
+fn extensions_for(args: &Args, specs: &[WordlistSpec]) -> Result<(Vec<String>, Option<usize>), Box<dyn std::error::Error>> {
+    let Some(raw) = &args.extensions else { return Ok((vec![], None)) };
+    let extensions = extension_list(raw)?;
+    if args.mode == wordlist::Mode::Pitchfork {
+        return Err("-e cannot be used with --mode pitchfork: the extra words would pair with the wrong words of the other lists".into());
+    }
+    match specs.iter().position(|s| s.name == args.marker) {
+        Some(i) => Ok((extensions, Some(i))),
+        None => Err(format!("-e adds extensions to the list of the marker '{}', but no wordlist uses it", args.marker).into()),
+    }
+}
+
+/// `--encode`: the encoders of each list, in the order given.
+fn encoders_for(args: &Args, specs: &[WordlistSpec]) -> Result<Vec<Option<Vec<Encoder>>>, Box<dyn std::error::Error>> {
+    let mut encoders: Vec<Option<Vec<Encoder>>> = vec![None; specs.len()];
     for raw in &args.encode {
         let (name, encs) = crate::encode::parse_spec(raw, &args.marker)?;
         let Some(i) = specs.iter().position(|s| s.name == name) else {
@@ -239,8 +221,19 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         }
     }
 
+    Ok(encoders)
+}
+
+/// Reads every wordlist and applies `-e`, `--encode` and, for `--vhost`, the host name rules.
+fn load_lists(
+    args: &Args,
+    specs: &mut [WordlistSpec],
+    vhost: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Wordlist>, Box<dyn std::error::Error>> {
+    let (extensions, ext_list) = extensions_for(args, specs)?;
+    let encoders = encoders_for(args, specs)?;
     let mut lists = Vec::new();
-    let mut specs = specs;
     for (i, s) in specs.iter_mut().enumerate() {
         let mut l = if s.path == "-" {
             s.path = "standard input".into();
@@ -273,7 +266,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
                 ));
             }
         }
-        if connect.is_some() {
+        if vhost {
             let dropped = keep_host_names(&mut l.words);
             if dropped > 0 {
                 warnings.push(format!("{}: {dropped} words cannot be part of a host name and are not sent", s.path));
@@ -281,6 +274,47 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
         }
         lists.push(l);
     }
+    Ok(lists)
+}
+
+pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
+    if !marker::is_valid_name(&args.marker) {
+        return Err(marker::MarkerError::InvalidName(args.marker.clone()).into());
+    }
+
+    let mut specs: Vec<WordlistSpec> = args.wordlists.iter().map(|w| WordlistSpec::parse(w, &args.marker)).collect();
+    marker::check_names(&specs)?;
+    if specs.iter().filter(|s| s.path == "-").count() > 1 {
+        return Err("only one wordlist can be read from standard input (-w -)".into());
+    }
+    if args.scheme.is_some() && args.request.is_none() {
+        return Err("--scheme is only for --request; with -u the URL already says http or https".into());
+    }
+
+    let mut warnings = Vec::new();
+    let mut template = base_template(args, &mut warnings)?;
+    let mut targets = match &args.request {
+        Some(_) => vec![template.url.clone()],
+        None => target_list(args)?,
+    };
+    check_targets(&targets, &specs)?;
+    template.url = targets[0].clone();
+    for h in &args.headers {
+        template.headers.push(request::parse_header(h)?);
+    }
+    let connect = apply_vhost(args, &specs, &mut template, &mut targets)?;
+    if let Some(c) = &args.cookie {
+        set_header(&mut template.headers, "Cookie", c);
+    }
+    if let Some(a) = &args.user_agent {
+        set_header(&mut template.headers, "User-Agent", a);
+    }
+    if let Some(s) = specs.iter().find(|s| !template.uses(&s.name)) {
+        return Err(marker::MarkerError::NotInRequest(s.name.clone()).into());
+    }
+    check_modes(args, &specs, &template)?;
+
+    let mut lists = load_lists(args, &mut specs, connect.is_some(), &mut warnings)?;
     let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode, args.raw_path);
     warnings.extend(cleaned.notes());
     if let Some(i) = lists.iter().position(|l| l.words.is_empty()) {
