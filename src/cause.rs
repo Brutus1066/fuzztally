@@ -16,6 +16,8 @@ pub const REFUSED: &str = "refused with HTTP";
 pub const CHALLENGED: &str = "answered with";
 /// The scan stopped (for any reason) before this request was sent.
 pub const STOPPED: &str = "stopped:";
+/// The scan stopped before the page that explained this word could be checked again.
+pub const UNCHECKED: &str = "stopped: the page it got was not checked again";
 /// The not-found page changed during the scan and did not change back.
 pub const CHANGED: &str = "the target changed during the scan";
 /// ... and kept changing after the batch was checked again.

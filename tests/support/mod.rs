@@ -68,11 +68,13 @@ pub struct Config {
     pub block_after: u64,
     /// ...for this many requests.
     pub block_for: u64,
+    /// In /block/, after this many block pages the server refuses with 429 instead.
+    pub refuse_after_blocks: u64,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { flaky_drops: 2, limit_after: 20, limit_for: 15, block_after: u64::MAX, block_for: 0 }
+        Config { flaky_drops: 2, limit_after: 20, limit_for: 15, block_after: u64::MAX, block_for: 0, refuse_after_blocks: u64::MAX }
     }
 }
 
@@ -682,6 +684,9 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
     if let Some(rest) = path.strip_prefix("/block/") {
         let n = st.block_count.fetch_add(1, Ordering::SeqCst);
         if n >= st.cfg.block_after && n - st.cfg.block_after < st.cfg.block_for {
+            if n - st.cfg.block_after >= st.cfg.refuse_after_blocks {
+                return Some(reply(429, "text/html", "<title>Slow down</title>\n".into()));
+            }
             return Some(reply(200, "text/html", "<title>Access denied</title>\n<p>Please wait.</p>\n".into()));
         }
         return Some(if rest == "hit" {
@@ -713,6 +718,48 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
         };
         r.extra.push(("X-Rec", "1".into()));
         return Some(r);
+    }
+
+    // Parts of one site that say "not found" in their own way: an API answers in JSON, and
+    // everything under admin/ asks to sign in.
+    if let Some(rest) = path.strip_prefix("/nest/") {
+        return Some(match rest {
+            "api/users" => reply(200, "application/json", "{\"users\":[1,2,3]}\n".into()),
+            "admin/health" => reply(200, "text/plain", "all good\n".into()),
+            r if r.starts_with("api/") => {
+                let last = r.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                reply(404, "application/json", format!("{{\"error\":\"no route {last}\"}}\n"))
+            }
+            r if r.starts_with('.') => reply(403, "text/plain", "forbidden\n".into()),
+            r if r.starts_with("admin/") => redirect("/signin"),
+            _ => reply(404, "text/plain", "not found\n".into()),
+        });
+    }
+
+    // One real page, and a short outage for everything else right after calibration.
+    if let Some(rest) = path.strip_prefix("/hush/") {
+        let n = st.block_count.fetch_add(1, Ordering::SeqCst);
+        return match rest {
+            "real" => Some(reply(200, "text/plain", "real page\n".into())),
+            _ if !(3..=6).contains(&n) => Some(reply(404, "text/plain", "not found\n".into())),
+            _ => None,
+        };
+    }
+
+    // Answers ten requests, then asks for half a minute of quiet.
+    if path.starts_with("/hold/") {
+        if st.block_count.fetch_add(1, Ordering::SeqCst) < 10 {
+            return Some(reply(404, "text/plain", "not found\n".into()));
+        }
+        let mut r = reply(429, "text/plain", "wait\n".into());
+        r.extra.push(("Retry-After", "30".into()));
+        return Some(r);
+    }
+
+    // Every answer takes a tenth of a second.
+    if path.starts_with("/lag/") {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        return Some(reply(404, "text/plain", "not found\n".into()));
     }
 
     // A plain site: two real pages, everything else a plain 404. Used for speed runs.

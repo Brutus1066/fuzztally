@@ -148,7 +148,7 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, url_shows_words: boo
             line.push_str(&format!("  allows {}", h.facts.allow.join(" ")));
         }
         if !h.confirmed {
-            line.push_str("  (not fully confirmed: a confirming request failed)");
+            line.push_str("  (not fully confirmed: a check got no answer or was not made)");
         }
         println!("{line}");
     }

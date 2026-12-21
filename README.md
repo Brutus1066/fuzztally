@@ -204,19 +204,19 @@ Found names are listed under the hits, and are in `-o` JSON as `found_params` an
 
 ## How it decides
 
-1. **Learn what "not found" looks like.** Before the scan, it sends random words shaped like yours (same extension, trailing slash and length) and keeps what comes back.
+1. **Learn what "not found" looks like.** Before the scan, it sends random words shaped like yours (same extension and trailing slash, in several lengths) and keeps what comes back.
 2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, so a page that says "no such file 'xyz' at 14:03:22" still matches.
-3. **Ask again, and once more later.** Every hit is requested again, next to a random word of the same shape, and a third time after its batch has passed the check in step 4. A reply that changes between the requests is never reported as found.
-4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch.
+3. **Ask again, and once more later.** Every hit is requested again, next to a random word of the same shape in the same folder (`api/users` next to `api/x7k2...`, because parts of a site often have their own "not found"), and a third time after its batch has passed the check in step 4. A reply that changes between the requests is never reported as found.
+4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch. If the scan is stopped before that check, hits of the batch are marked as not fully confirmed, and words that got a page nobody has checked yet stay unfinished.
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
 
-429 and 503 replies slow the scan down and honour `Retry-After` (or `RateLimit-Reset`). If a site refuses 50 requests in a row, fuzztally stops and says so.
+429 and 503 replies slow the scan down and honour `Retry-After` (or `RateLimit-Reset`), up to a minute at a time. If a site refuses 50 requests in a row, fuzztally stops and says so.
 
-**Cloudflare.** A challenge page ("Just a moment...", `cf-mitigated: challenge`) or a Cloudflare block page comes from the protection layer, not from the site, so fuzztally never takes one as an answer: those words are retried, listed as unanswered, counted in the summary (`challenged` in the JSON) and kept for `--resume`, and 8 in a row stop the scan with a message that says what to do. It does not solve challenges, rotate IPs or fake a browser fingerprint. If you are allowed to test the site, open it in a browser and pass that browser's `cf_clearance` cookie and User-Agent (`-b 'cf_clearance=...' -A '...'`; the clearance only works with the same User-Agent and IP address), ask the owner to allow your address, or lower `--rate`. A plain 403 or 503 from the site behind Cloudflare is still an ordinary answer.
+**Cloudflare.** A challenge page ("Just a moment...", `cf-mitigated: challenge`) or a Cloudflare block page comes from the protection layer, not from the site, so fuzztally never takes one as an answer: those words are retried, listed as unanswered, counted in the summary (`challenged` in the JSON) and kept for `--resume`, and 8 in a row stop the scan with a message that says what to do. It does not solve challenges, rotate IPs or fake a browser fingerprint. Ask the owner to allow the scan, or lower `--rate`, then finish it with `--resume`. A plain 403 or 503 from the site behind Cloudflare is still an ordinary answer.
 
 ## How it compares
 
-I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each, counting only hits inside the folder under test. The fuzztally column was run again with 0.9.0; the other tools' columns were measured with fuzztally 0.6.0. The cell is "runs where the tool reported exactly the real pages".
+I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each, counting only hits inside the folder under test. The fuzztally column was run again with 0.10.0; the other tools' columns were measured with fuzztally 0.6.0. The cell is "runs where the tool reported exactly the real pages".
 
 | Scenario | fuzztally | ffuf 2.3.0 | ffuf -ac | feroxbuster 2.14.0 |
 |---|---|---|---|---|
@@ -230,7 +230,7 @@ I wrote a test server with ten situations where content-discovery tools go wrong
 | block page (200) mid-scan | 5/5 | 0/5 (up to 6 false hits) | 0/5 (up to 10 false hits) | 0/5 (up to 10 false hits) |
 | folder redirect, no recursion | 5/5 | 5/5 | 5/5 | 5/5 |
 
-Speed run, 5,002 words against a plain site (median of 5, all four tools in one session, with fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so new releases are timed against the one before: 0.9.0 and 0.8.0, alternating on Debian, twelve runs each, both had a median of 0.37 s.
+Speed run, 5,002 words against a plain site (median of 5, all four tools in one session, with fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so new releases are timed against the one before: 0.10.0 and 0.9.0, alternating on Debian, twelve runs each, both had a median of 0.37 s.
 
 What this does and does not show:
 

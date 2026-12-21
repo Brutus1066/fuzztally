@@ -44,7 +44,8 @@ fn a_challenge_is_never_taken_as_an_answer_and_the_run_says_so() {
     assert!(sum["challenged"].as_u64().unwrap() > 0);
     let why = sum["stopped"].as_str().expect("the run stopped and said why");
     assert!(why.contains("Cloudflare challenge"), "{why}");
-    assert!(why.contains("cf_clearance") && why.contains("--cookie"), "it says what to do: {why}");
+    assert!(why.contains("Ask the site's owner"), "it says what to do: {why}");
+    assert!(!format!("{out}{err}").contains("clearance"), "and never how to get past it: {out}{err}");
     assert_ne!(code, 0, "{out}{err}");
     assert!(out.contains("Cloudflare challenge pages"), "the summary line counts them: {out}");
 }
@@ -62,7 +63,7 @@ fn a_challenge_known_only_from_its_page_is_recognised_too() {
 }
 
 #[test]
-fn with_the_clearance_cookie_the_scan_goes_through() {
+fn a_cookie_given_by_hand_is_sent() {
     let s = Server::start(Config::default());
     let d = tempdir().unwrap();
     let w = list(d.path(), WORDS);

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+A review of the scan engine. Each fix has a test that failed before it.
+
+- Fixed: words with folders in them (`api/users`, `admin/login.php`) were checked against a random word at the top of the site. Where a part of the site has its own "not found" (JSON errors under `/api/`, a sign-in redirect under `/admin/`), every such word was reported as found. The random word now goes in the same folder. The same goes for hidden files (`.env`, `x/.git`) on servers that answer names with a leading dot in their own way.
+- Fixed: a scan stopped in the middle of a batch (Ctrl-C, `--max-time`, a site that keeps refusing) could count words that got a passing block page as "not found", so `--resume` never asked them again. They are now unfinished.
+- Fixed: a hit was called confirmed although the random word next to it never got an answer, or the scan stopped before the last check.
+- Fixed: `Retry-After` given as a date, or as more than an hour, was read as one second. Both are now waited for, up to a minute at a time, and a stopped scan no longer sits out the pause.
+- Fixed: the message about Cloudflare challenges described how to continue with a browser's cookie. It now says to ask the site's owner to allow the scan, or to lower `--rate`.
+- Fixed: the status line counted the words of a batch twice when the batch was done again.
+- Word shapes (each extension, with and without a trailing slash) are learned at the same time instead of one after another, so scans with many extensions start sooner.
+- The engine is split into modules, without the parts that had become unused.
+
 ## 0.9.0
 
 - `--compare old.json` shows what is new, changed or gone since an earlier scan. A page is gone only when this scan asked for it and got the not-found answer; one that timed out, was not asked or is hidden by a filter is listed as unknown. Exit code 3 when something changed. A report that was compared against is not replaced by an unfinished scan.

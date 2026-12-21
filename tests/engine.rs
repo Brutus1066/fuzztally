@@ -361,3 +361,99 @@ fn block_window_over_a_words_first_and_second_request_is_not_reported_as_found()
         assert_eq!((t.unstable, t.unanswered), (0, 0), "run {run}");
     }
 }
+
+// ---- 0.10.0: words with folders in them, and stopping in the middle of a batch ----
+
+#[test]
+fn words_with_folders_are_compared_with_random_words_in_the_same_folder() {
+    let s = Server::start(Config::default());
+    let decoys = [
+        "index",
+        "api/orders",
+        "api/config",
+        "api/v1/login",
+        "admin/login",
+        "admin/config.php",
+        "admin/tools/",
+        ".git/HEAD",
+        ".env",
+        ".git",
+    ];
+    let (r, _d) = scan_with(&s, "/nest/", &decoys, &["api/users", "admin/health"], Options::default());
+    assert_found(&r, &["/nest/admin/health", "/nest/api/users"]);
+    let t = r.tally();
+    assert_eq!(t.found + t.not_found, t.words);
+}
+
+#[test]
+fn a_stop_during_a_block_page_leaves_its_words_to_resume() {
+    // 6 probes for two word shapes, then the block page from the 8th word on. It is learned as
+    // a not-found page. Before the batch ends, and with it the check that would retire that
+    // page, the scan is stopped.
+    let s = Server::start(Config { block_after: 13, block_for: u64::MAX / 2, refuse_after_blocks: 20, ..Config::default() });
+    let mut words: Vec<&str> = PLAIN.to_vec();
+    words.push("hit");
+    words.extend(DECOYS);
+    let opts = Options { concurrency: 1, max_refused: 1, ..Options::default() };
+    let (r, _d) = scan_with(&s, "/block/", &words, &[], opts);
+    assert!(r.stopped.is_some());
+    let hit = r.results.iter().find(|w| w.words == ["hit"]).unwrap();
+    assert!(r.pending().contains(&hit.index), "a real page behind the block page was called {:?}", hit.outcome);
+    let settled = r.tally().found + r.tally().not_found;
+    assert_eq!(settled, 7, "only the words answered before the block page are settled");
+}
+
+#[test]
+fn a_hit_never_compared_with_a_random_word_is_not_called_confirmed() {
+    let s = Server::start(Config::default());
+    let opts = Options { concurrency: 1, retries: 1, ..Options::default() };
+    let (r, _d) = scan_with(&s, "/hush/", &[], &["real"], opts);
+    let hits: Vec<_> = r.found().collect();
+    assert_eq!(hits.len(), 1, "{:?}", r.results[0].outcome);
+    assert!(!hits[0].1.confirmed, "the random word for it never got an answer");
+}
+
+#[test]
+fn many_word_shapes_are_learned_at_the_same_time() {
+    let s = Server::start(Config::default());
+    let words: Vec<String> = (0..16).map(|i| format!("page.x{i}")).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let start = std::time::Instant::now();
+    let (r, _d) = scan_with(&s, "/lag/", &words, &[], Options { concurrency: 16, ..Options::default() });
+    // 48 calibration probes of 100 ms: 4.8 s one after another
+    assert!(start.elapsed().as_secs_f64() < 2.5, "{:?}", start.elapsed());
+    assert_eq!(r.tally().not_found, 16);
+    assert_eq!(r.clusters.list.len(), 1, "one kind of page, learned once");
+}
+
+#[test]
+fn a_batch_done_again_is_not_counted_twice() {
+    let s = Server::start(Config { block_after: 21, block_for: 6, ..Config::default() });
+    let progress = std::sync::Arc::new(fuzztally::engine::Progress::default());
+    let opts = Options { concurrency: 1, progress: Some(progress.clone()), ..Options::default() };
+    let (r, _d) = scan_with(&s, "/block/", PLAIN, &["hit"], opts);
+    assert!(r.drift.total() > 0, "the batch was done again");
+    assert_eq!(progress.job_done.load(std::sync::atomic::Ordering::Relaxed), 21);
+}
+
+#[test]
+fn a_stopped_scan_does_not_sit_out_a_pause() {
+    let s = Server::start(Config::default());
+    let start = std::time::Instant::now();
+    let opts = Options { deadline: Some(start + std::time::Duration::from_secs(2)), ..Options::default() };
+    let (r, _d) = scan_with(&s, "/hold/", DECOYS, &[], opts);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert!(r.stopped.unwrap().contains("--max-time"));
+}
+
+#[test]
+fn a_hit_of_an_interrupted_batch_is_not_called_confirmed() {
+    let s = Server::start(Config { block_after: 9, block_for: 1000, refuse_after_blocks: 0, ..Config::default() });
+    let opts = Options { concurrency: 1, max_refused: 1, ..Options::default() };
+    let words: Vec<&str> = ["hit"].into_iter().chain(PLAIN.iter().copied()).collect();
+    let (r, _d) = scan_with(&s, "/block/", &words, &[], opts);
+    assert!(r.stopped.is_some());
+    let hits: Vec<_> = r.found().collect();
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].1.confirmed, "the check at the end of the batch was never made");
+}

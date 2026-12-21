@@ -20,11 +20,11 @@
 | wildcard folder (nothing real) | ffuf (default) | 0 of 5 | 0 | 36 | 5 | 36 | 0.2 |
 | wildcard folder (nothing real) | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 42 | 0.2 |
 | wildcard folder (nothing real) | feroxbuster | 5 of 5 | 0 | 0 | 0 | 50 | 1.0 |
-| first 2 requests per path dropped | fuzztally | 5 of 5 | 0 | 0 | 0 | 143 | 4.0 |
+| first 2 requests per path dropped | fuzztally | 5 of 5 | 0 | 0 | 0 | 143 | 3.0 |
 | first 2 requests per path dropped | ffuf (default) | 0 of 5 | 5 | 0 | 0 | 74 | 0.2 |
 | first 2 requests per path dropped | ffuf -ac | 0 of 5 | 5 | 0 | 0 | 74 | 0.2 |
 | first 2 requests per path dropped | feroxbuster | 0 of 5 | 5 | 0 | 0 | 51 | 1.0 |
-| 429 rate-limit window mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 63 | 0.6 |
+| 429 rate-limit window mid-scan | fuzztally | 5 of 5 | 0 | 0 | 0 | 63 | 0.5 |
 | 429 rate-limit window mid-scan | ffuf (default) | 5 of 5 | 0 | 0 | 0 | 37 | 0.2 |
 | 429 rate-limit window mid-scan | ffuf -ac | 5 of 5 | 0 | 0 | 0 | 43 | 0.2 |
 | 429 rate-limit window mid-scan | feroxbuster | 0 of 5 | 0 | 15 | 5 | 51 | 1.0 |
