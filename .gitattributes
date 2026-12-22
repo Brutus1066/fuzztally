@@ -1,1 +1,4 @@
 tests/fixtures/* binary
+# built into the program, so the same bytes on every system
+src/skill.md text eol=lf
+src/lists/*.txt text eol=lf
