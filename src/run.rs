@@ -14,10 +14,13 @@
 //! descriptions) become more jobs, one per folder, with those names as their words. They
 //! are calibrated and checked like any other word, so a link to a page that is gone is
 //! not reported. Only the site being scanned is asked, and paths that look like they sign
-//! out or delete something are left alone.
+//! out or delete something are left alone. Names read out of leftover files
+//! (`--leftovers`), a web archive (`--archive`) or a list of URLs (`--url-list`) take the
+//! same way.
 
 use crate::engine::{Hit, Options, Report, WordResult, scan_blocking};
 use crate::filter::{Filter, View};
+use crate::leftover;
 use crate::prepare::Plan;
 use crate::wordlist::{Combos, Wordlist};
 use std::collections::{HashSet, VecDeque};
@@ -30,15 +33,46 @@ pub enum JobKind {
     Copies,
     /// Names in one folder that found pages link to.
     Crawl,
+    /// Names that a `.DS_Store`, `.git/index` or the like lists, and those files.
+    Leftover,
+    /// Names a web archive has seen.
+    Archive,
+    /// Names from the user's list of URLs.
+    Listed,
 }
 
 impl JobKind {
+    const ALL: [JobKind; 6] = [JobKind::Folder, JobKind::Copies, JobKind::Crawl, JobKind::Leftover, JobKind::Archive, JobKind::Listed];
+
+    /// As written in a resume file.
     pub fn name(self) -> &'static str {
         match self {
             JobKind::Folder => "folder",
             JobKind::Copies => "copies",
             JobKind::Crawl => "crawl",
+            JobKind::Leftover => "leftover",
+            JobKind::Archive => "archive",
+            JobKind::Listed => "listed",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<JobKind> {
+        JobKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    /// As written in the reports, for each hit.
+    pub fn found_by(self) -> &'static str {
+        match self {
+            JobKind::Folder => "wordlist",
+            JobKind::Copies => "old-copy",
+            JobKind::Listed => "url-list",
+            other => other.name(),
+        }
+    }
+
+    /// Its names came from somewhere else than the wordlist, one URL at a time.
+    fn is_named(self) -> bool {
+        !matches!(self, JobKind::Folder | JobKind::Copies)
     }
 }
 
@@ -48,7 +82,7 @@ pub struct Job {
     /// The template URL, e.g. `https://site.test/docs/TALLY`.
     pub url: String,
     pub depth: usize,
-    /// The words of a copies or crawl job. A folder job uses the plan's wordlist.
+    /// The words of every kind of job but a folder job, which uses the plan's wordlist.
     pub words: Option<Vec<String>>,
     /// Only these word positions (when resuming a job that was partly done).
     pub only: Option<Vec<usize>>,
@@ -65,7 +99,7 @@ impl Job {
 pub struct Start {
     pub jobs: Vec<Job>,
     pub done: Vec<(JobKind, String)>,
-    /// URLs an earlier run's crawl jobs already cover.
+    /// URLs an earlier run's jobs already cover.
     pub asked: Vec<String>,
 }
 
@@ -81,7 +115,7 @@ pub struct FolderReport {
     /// The template URL scanned, e.g. `https://site.test/docs/TALLY`.
     pub url: String,
     pub depth: usize,
-    /// The words of a copies job.
+    /// The words of every kind of job but a folder job.
     pub words: Option<Vec<String>>,
     pub report: Report,
     /// Positions in `report.results` of hits that passed the filters.
@@ -107,18 +141,22 @@ pub struct Run {
     /// Why jobs were not started, when the run itself stopped them (the time limit was
     /// reached between two jobs).
     pub stopped: Option<String>,
-    /// What `--crawl` left out, and why.
+    /// Named paths that were left out, and why.
     pub notes: Vec<String>,
 }
 
-/// Settings of `--crawl`.
-pub struct Crawl {
-    /// How many steps from the start a page may be for its links to be followed.
+/// Which names from outside the wordlist are asked for.
+#[derive(Default)]
+pub struct Follow {
+    /// How many steps from the start a page may be for its links to be followed. 0 follows
+    /// none.
     pub max_depth: usize,
-    /// At most this many paths are taken from pages in one run.
+    /// Look for the files in `leftover::FILES` in every folder found.
+    pub leftovers: bool,
+    /// At most this many paths are taken in one run.
     pub max_paths: usize,
-    /// URLs named by the start page, robots.txt and the sitemaps.
-    pub seeds: Vec<String>,
+    /// URLs known before the scan, by where they come from.
+    pub seeds: Vec<(JobKind, Vec<String>)>,
 }
 
 /// Files that are only looks or media: asking for them says nothing.
@@ -144,10 +182,10 @@ const DANGEROUS: &[&str] = &[
     "reboot",
 ];
 
-/// The crawl's memory over one run.
+/// What a run remembers about names from outside the wordlist.
 #[derive(Default)]
 struct Named {
-    /// URLs already queued by the crawl, or already sent by any job.
+    /// URLs already queued by name, or already sent by any job.
     known: HashSet<String>,
     taken: usize,
     left_alone: Vec<String>,
@@ -157,7 +195,8 @@ struct Named {
 impl Named {
     /// Jobs for the paths in `links` that nothing asked for yet, one per folder. Every
     /// folder on the way to a path is asked for too.
-    fn jobs(&mut self, links: &[String], marker: &str, markers: &[&str], depth: usize, max_paths: usize) -> Vec<Job> {
+    fn jobs(&mut self, kind: JobKind, links: &[String], markers: &[&str], depth: usize, max_paths: usize) -> Vec<Job> {
+        let marker = markers[0];
         let mut by_dir: Vec<(String, Vec<String>)> = Vec::new();
         for link in links {
             let Some(base) = origin(link) else { continue };
@@ -200,10 +239,7 @@ impl Named {
                 dir = next_dir;
             }
         }
-        by_dir
-            .into_iter()
-            .map(|(dir, words)| Job { kind: JobKind::Crawl, url: format!("{dir}{marker}"), depth, words: Some(words), only: None })
-            .collect()
+        by_dir.into_iter().map(|(dir, words)| Job { kind, url: format!("{dir}{marker}"), depth, words: Some(words), only: None }).collect()
     }
 
     fn notes(&self) -> Vec<String> {
@@ -212,14 +248,14 @@ impl Named {
             let shown: Vec<&str> = self.left_alone.iter().take(5).map(String::as_str).collect();
             let more = self.left_alone.len().saturating_sub(shown.len());
             n.push(format!(
-                "--crawl did not request {} that may sign out or delete: {}{}",
+                "did not request {} that may sign out or delete: {}{}",
                 if self.left_alone.len() == 1 { "1 path".to_string() } else { format!("{} paths", self.left_alone.len()) },
                 shown.join(", "),
                 if more > 0 { format!(" and {more} more") } else { String::new() }
             ));
         }
         if self.over_limit > 0 {
-            n.push(format!("--crawl reached its limit; {} more named paths were not asked for (--crawl-max)", self.over_limit));
+            n.push(format!("the limit for named paths was reached; {} more were not asked for (--crawl-max)", self.over_limit));
         }
         n
     }
@@ -286,8 +322,8 @@ pub fn folder_of(r: &WordResult, h: &Hit, status_ranges: &[(u16, u16)]) -> Optio
     status_ranges.iter().any(|&(a, b)| (a..=b).contains(&h.status)).then_some(with_slash)
 }
 
-/// Old-copy names tried for a file found as `name`: editor backups, swap files and the
-/// usual manual copies.
+/// Old-copy names tried for a file found as `name`: editor backups, swap files, rotated and
+/// packed files, and the names people and file managers give a copy.
 pub fn copy_names(name: &str) -> Vec<String> {
     let mut v = vec![
         format!("{name}.bak"),
@@ -298,6 +334,12 @@ pub fn copy_names(name: &str) -> Vec<String> {
         format!("{name}~"),
         format!("{name}.swp"),
         format!(".{name}.swp"),
+        format!("{name}.txt"),
+        format!("{name}.1"),
+        format!("{name}.dist"),
+        format!("{name}.gz"),
+        format!("{name}.zip"),
+        format!("Copy%20of%20{name}"),
     ];
     if let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
@@ -305,8 +347,45 @@ pub fn copy_names(name: &str) -> Vec<String> {
     {
         v.push(format!("{stem}.bak"));
         v.push(format!("{stem}.old"));
+        for mark in ["_old", "-old", ".old", "_bak", ".bak", "_backup", "-copy", "%20-%20Copy", "2"] {
+            v.push(format!("{stem}{mark}.{ext}"));
+        }
     }
     v
+}
+
+/// Names of a folder's packed copy, next to the folder `name`.
+pub fn archive_names(name: &str) -> Vec<String> {
+    ["zip", "tar.gz", "tgz", "rar", "7z", "bak", "old"].iter().map(|e| format!("{name}.{e}")).collect()
+}
+
+/// Names of a whole site's packed copy or database dump, which are often called after the
+/// host: `shop.example.com.zip`, `example.com.sql`, `example.tar.gz`. An address gives none.
+pub fn site_copy_names(url: &str) -> Vec<String> {
+    let host = reqwest::Url::parse(url).ok().and_then(|u| u.domain().map(str::to_string)).unwrap_or_default();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let mut names = vec![host];
+    let mut rest = host;
+    while let Some((label, parent)) = rest.split_once('.') {
+        // `co.uk` is nobody's site
+        let is_suffix = ["co", "com", "org", "net", "ac", "gov", "edu"].contains(&parent.split('.').next().unwrap_or(""));
+        if is_suffix || !parent.contains('.') {
+            names.push(label);
+            break;
+        }
+        names.push(parent);
+        rest = parent;
+    }
+    let mut out = Vec::new();
+    for n in names.into_iter().filter(|n| !n.is_empty()) {
+        for e in ["zip", "tar.gz", "sql"] {
+            let name = format!("{n}.{e}");
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 /// The folder (ending in `/`) and file name of a hit's URL, if it names a file.
@@ -334,35 +413,36 @@ fn plan_for(plan: &Plan, job: &Job) -> Plan {
     p
 }
 
-/// Copies jobs for the files among `fr`'s shown hits, one per folder they are in.
-/// Names already in the wordlist, or already found, are left out: they were asked for.
-fn copies_jobs(fr: &FolderReport, plan: &Plan, marker: &str, depth: usize) -> Vec<Job> {
-    let listed: HashSet<&str> = plan.lists[0].words.iter().map(String::as_str).collect();
-    let found: HashSet<String> = fr.shown_hits().map(|(r, _)| r.request.url.clone()).collect();
+/// Copies jobs for the files and folders among `fr`'s shown hits, one per folder they are
+/// in. URLs in `known` are left out: they were asked for.
+fn copies_jobs(fr: &FolderReport, known: &mut HashSet<String>, marker: &str) -> Vec<Job> {
     let mut by_dir: Vec<(String, Vec<String>)> = Vec::new();
-    for (r, h) in fr.shown_hits() {
-        if folder_of(r, h, &[]).is_some() {
-            continue;
+    let mut add = |dir: &str, names: Vec<String>| {
+        for name in names {
+            if known.insert(format!("{dir}{name}")) {
+                match by_dir.iter_mut().find(|(d, _)| d == dir) {
+                    Some((_, words)) => words.push(name),
+                    None => by_dir.push((dir.to_string(), vec![name])),
+                }
+            }
         }
-        let Some((dir, name)) = split_file(&r.request.url) else { continue };
-        let slot = match by_dir.iter().position(|(d, _)| d == dir) {
-            Some(i) => i,
-            None => {
-                by_dir.push((dir.to_string(), Vec::new()));
-                by_dir.len() - 1
-            }
-        };
-        for c in copy_names(name) {
-            let url = format!("{dir}{c}");
-            if !listed.contains(c.as_str()) && !found.contains(&url) && !by_dir[slot].1.contains(&c) {
-                by_dir[slot].1.push(c);
-            }
+    };
+    if fr.kind == JobKind::Folder
+        && fr.depth == 0
+        && let Some(dir) = fr.url.strip_suffix(marker).filter(|d| d.ends_with('/'))
+    {
+        add(dir, site_copy_names(&fr.url));
+    }
+    for (r, h) in fr.shown_hits() {
+        let folder = folder_of(r, h, &[]);
+        let url = folder.as_deref().map_or(r.request.url.as_str(), |f| f.trim_end_matches('/'));
+        if let Some((dir, name)) = split_file(url) {
+            add(dir, if folder.is_some() { archive_names(name) } else { copy_names(name) });
         }
     }
     by_dir
         .into_iter()
-        .filter(|(_, w)| !w.is_empty())
-        .map(|(dir, words)| Job { kind: JobKind::Copies, url: format!("{dir}{marker}"), depth, words: Some(words), only: None })
+        .map(|(dir, words)| Job { kind: JobKind::Copies, url: format!("{dir}{marker}"), depth: fr.depth, words: Some(words), only: None })
         .collect()
 }
 
@@ -375,7 +455,7 @@ pub fn run(
     filter: &Filter,
     recursion: Option<&Recursion>,
     backups: bool,
-    crawl: Option<&Crawl>,
+    follow: &Follow,
     start: Start,
     on_folder: &mut dyn FnMut(&FolderReport),
 ) -> Result<Run, String> {
@@ -384,7 +464,9 @@ pub fn run(
     let mut seen: HashSet<(JobKind, String)> = start.done.into_iter().collect();
     let mut queue: VecDeque<Job> = VecDeque::new();
     for j in start.jobs {
-        if seen.insert((j.kind, j.url.clone())) {
+        // only a folder is one job: other kinds have their own words, and can come back to
+        // the same folder with new ones
+        if j.kind != JobKind::Folder || seen.insert((j.kind, j.url.clone())) {
             queue.push_back(j);
         }
     }
@@ -399,8 +481,8 @@ pub fn run(
     let mut named = Named { known: start.asked.into_iter().collect(), ..Named::default() };
     // every URL a job has sent
     let mut sent: HashSet<String> = HashSet::new();
-    if let Some(c) = crawl {
-        queue.extend(named.jobs(&c.seeds, &marker, &markers, 1, c.max_paths));
+    for (kind, urls) in &follow.seeds {
+        queue.extend(named.jobs(*kind, urls, &markers, 1, follow.max_paths));
     }
     known(queue.len());
 
@@ -414,7 +496,7 @@ pub fn run(
             continue;
         }
         // names another job has sent meanwhile are not asked again
-        if job.kind == JobKind::Crawl && job.only.is_none() {
+        if job.kind.is_named() && job.only.is_none() {
             let dir = job.url.strip_suffix(marker.as_str()).unwrap_or(&job.url).to_string();
             if let Some(words) = &mut job.words {
                 words.retain(|w| !sent.contains(&format!("{dir}{w}")));
@@ -451,10 +533,8 @@ pub fn run(
         if fr.kind != JobKind::Copies {
             if backups {
                 // checked right after their folder, before the folders below it
-                for j in copies_jobs(&fr, plan, &marker, fr.depth).into_iter().rev() {
-                    if seen.insert((j.kind, j.url.clone())) {
-                        queue.push_front(j);
-                    }
+                for j in copies_jobs(&fr, &mut named.known, &marker).into_iter().rev() {
+                    queue.push_front(j);
                 }
             }
             if let Some(rec) = recursion
@@ -470,9 +550,13 @@ pub fn run(
                 }
             }
         }
-        if let Some(c) = crawl
-            && fr.depth < c.max_depth
-        {
+        // names never lead off the site that was scanned
+        let base = origin(&fr.url).map(str::to_ascii_lowercase);
+        let mut queue_named = |kind: JobKind, mut urls: Vec<String>| {
+            urls.retain(|u| origin(u).map(str::to_ascii_lowercase) == base);
+            queue.extend(named.jobs(kind, &urls, &markers, fr.depth + 1, follow.max_paths));
+        };
+        if fr.depth < follow.max_depth {
             let mut links = Vec::new();
             for (r, h) in fr.shown_hits() {
                 links.extend(h.facts.links.iter().cloned());
@@ -481,10 +565,17 @@ pub fn run(
                     links.push(to);
                 }
             }
-            // links never lead off the site that was scanned
-            let base = origin(&fr.url).map(str::to_ascii_lowercase);
-            links.retain(|l| origin(l).map(str::to_ascii_lowercase) == base);
-            queue.extend(named.jobs(&links, &marker, &markers, fr.depth + 1, c.max_paths));
+            queue_named(JobKind::Crawl, links);
+        }
+        if follow.leftovers {
+            let mut names = Vec::new();
+            for (r, h) in fr.shown_hits() {
+                names.extend(h.facts.leftover.iter().cloned());
+                if let Some(dir) = folder_of(r, h, &[]) {
+                    names.extend(leftover::FILES.iter().map(|f| format!("{dir}{f}")));
+                }
+            }
+            queue_named(JobKind::Leftover, names);
         }
         known(queue.len() - queued_before);
         on_folder(&fr);
@@ -534,14 +625,14 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let jobs = n.jobs(&links, "TALLY", &["TALLY"], 1, 100);
+        let jobs = n.jobs(JobKind::Crawl, &links, &["TALLY"], 1, 100);
         let got: Vec<(&str, Vec<&str>)> =
             jobs.iter().map(|j| (j.url.as_str(), j.words.iter().flatten().map(String::as_str).collect())).collect();
         assert_eq!(got, vec![("http://h/TALLY", vec!["a/", "account/", "x/"]), ("http://h/a/TALLY", vec!["b.js", "c/"])]);
         assert_eq!(n.left_alone, vec!["http://h/account/logout"]);
         // known paths are not queued twice, and the limit is counted
-        assert!(n.jobs(&links, "TALLY", &["TALLY"], 1, 100).is_empty());
-        assert!(n.jobs(&["http://h/new".to_string()], "TALLY", &["TALLY"], 1, 5).is_empty());
+        assert!(n.jobs(JobKind::Crawl, &links, &["TALLY"], 1, 100).is_empty());
+        assert!(n.jobs(JobKind::Crawl, &["http://h/new".to_string()], &["TALLY"], 1, 5).is_empty());
         assert_eq!(n.over_limit, 1);
     }
 
@@ -576,13 +667,46 @@ mod tests {
                 "config.php~",
                 "config.php.swp",
                 ".config.php.swp",
+                "config.php.txt",
+                "config.php.1",
+                "config.php.dist",
+                "config.php.gz",
+                "config.php.zip",
+                "Copy%20of%20config.php",
                 "config.bak",
                 "config.old",
+                "config_old.php",
+                "config-old.php",
+                "config.old.php",
+                "config_bak.php",
+                "config.bak.php",
+                "config_backup.php",
+                "config-copy.php",
+                "config%20-%20Copy.php",
+                "config2.php",
             ]
         );
         // no extension, or a dot file: no stem variants
-        assert_eq!(copy_names("README").len(), 8);
-        assert_eq!(copy_names(".htaccess").len(), 8);
+        assert_eq!(copy_names("README").len(), 14);
+        assert_eq!(copy_names(".htaccess").len(), 14);
+    }
+
+    #[test]
+    fn site_copies_are_named_after_the_host() {
+        let names = site_copy_names("https://www.shop.example.com:8443/a/TALLY");
+        for n in ["shop.example.com.zip", "example.com.sql", "example.tar.gz"] {
+            assert!(names.iter().any(|x| x == n), "{n} not in {names:?}");
+        }
+        assert!(site_copy_names("http://shop.co.uk/TALLY").iter().all(|n| n.starts_with("shop.")));
+        assert!(!names.iter().any(|n| n.starts_with("com.") || n.starts_with("www")), "{names:?}");
+        assert!(site_copy_names("http://127.0.0.1:8080/TALLY").is_empty());
+        assert_eq!(site_copy_names("http://intranet/TALLY"), ["intranet.zip", "intranet.tar.gz", "intranet.sql"]);
+    }
+
+    #[test]
+    fn kinds_read_back() {
+        assert!(JobKind::ALL.iter().all(|k| JobKind::from_name(k.name()) == Some(*k)));
+        assert_eq!(JobKind::from_name("other"), None);
     }
 
     #[test]

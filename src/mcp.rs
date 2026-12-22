@@ -94,13 +94,14 @@ fn scan_tool(allow: &[String]) -> Value {
             "properties": {
                 "url": { "type": "string", "description": "A URL on an allowed site with TALLY where the word goes, e.g. https://site.test/TALLY" },
                 "words": { "type": "array", "items": { "type": "string" }, "description": "Words to try. Give words, wordlist or both." },
-                "wordlist": { "type": "string", "description": "A file name inside the operator's wordlist folder, if one was set up" },
-                "extensions": { "type": "string", "description": "Also try each word with these, like php,bak" },
+                "wordlist": { "type": "string", "description": "A built-in list: @common, @api, @modern (frameworks, cloud, AI agents), @legacy (old ASP, CGI, Java, PHP), @leaks (keys, dumps, backups) or several like @leaks,@api. Or a file name inside the operator's wordlist folder, if one was set up" },
+                "extensions": { "type": "string", "description": "Also try each word with these, like php,bak. auto stands for the ones the site gives away" },
                 "headers": { "type": "array", "items": { "type": "string" }, "description": "Extra request headers, each 'Name: value'" },
                 "cookie": { "type": "string" },
                 "crawl": { "type": "boolean", "description": "Also read found pages, scripts, source maps and API descriptions and scan what they name. The URL must end with /TALLY." },
                 "recursion": { "type": "boolean", "description": "Scan inside folders found. The URL must end with /TALLY." },
-                "backups": { "type": "boolean", "description": "Look for old copies of files found" },
+                "backups": { "type": "boolean", "description": "Look for old copies of files, folders and the site" },
+                "leftovers": { "type": "boolean", "description": "Look for .DS_Store, .git/index, .gitignore, .svn and CVS files in every folder found, and scan the names they list. The URL must end with /TALLY." },
                 "options": { "type": "boolean", "description": "Ask each hit which methods it allows" },
                 "rate": { "type": "number", "description": "Requests a second" },
                 "max_time": { "type": "string", "description": "Stop after this long, like 2m (default 5m)" }
@@ -146,6 +147,7 @@ impl Server {
             "crawl",
             "recursion",
             "backups",
+            "leftovers",
             "options",
             "rate",
             "max_time",
@@ -185,7 +187,10 @@ impl Server {
         let mut cmd = vec![format!("--url={url}"), "--brief".into(), "--quiet".into()];
 
         let mut words: Vec<String> = strings("words")?.into_iter().map(str::to_string).collect();
-        if let Some(name) = text("wordlist")? {
+        let named = text("wordlist")?;
+        if let Some(built_in) = named.and_then(crate::lists::get) {
+            words.extend(built_in?);
+        } else if let Some(name) = named {
             let base = self.wordlists.as_ref().ok_or("no wordlist folder was set up; send 'words'")?;
             let path = base.join(name);
             let inside = match (path.canonicalize(), base.canonicalize()) {
@@ -222,7 +227,13 @@ impl Server {
         if let Some(c) = text("cookie")? {
             cmd.push(format!("--cookie={c}"));
         }
-        for (key, arg) in [("crawl", "--crawl"), ("recursion", "--recursion"), ("backups", "--backups"), ("options", "--options")] {
+        for (key, arg) in [
+            ("crawl", "--crawl"),
+            ("recursion", "--recursion"),
+            ("backups", "--backups"),
+            ("leftovers", "--leftovers"),
+            ("options", "--options"),
+        ] {
             if flag(key)? {
                 cmd.push(arg.into());
             }

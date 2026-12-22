@@ -424,6 +424,12 @@ impl Engine {
         }
 
         let mut facts = insight::read(&request.url, first.status, &first.content_type, &first.meta, &first.body);
+        if let Some(l) = &first.leftover {
+            facts.tags.push(l.kind.tag());
+            facts.tags.sort_unstable();
+            facts.tags.dedup();
+            facts.leftover = l.urls(&request.url);
+        }
         if self.opts.ask_options && !self.stopped() {
             let ask = Request { method: "OPTIONS".into(), body: None, ..request.clone() };
             if let Ok(r) = self.fetch_retry(&ask).await {

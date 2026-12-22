@@ -138,7 +138,7 @@ impl Engine {
         let host = host_key(resp.url());
         let headers: Vec<(String, String)> =
             resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
-        self.conclude(sent, status, headers, landed, host, Body::Net(resp)).await
+        self.conclude(asked.as_str(), sent, status, headers, landed, host, Body::Net(resp)).await
     }
 
     /// A request whose path must reach the server as written (see `rawsend`).
@@ -157,13 +157,15 @@ impl Engine {
         )
         .await?;
         let headers = reply.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
-        self.conclude(sent, reply.status, headers, None, host, Body::Done(reply.body)).await
+        self.conclude(&req.url, sent, reply.status, headers, None, host, Body::Done(reply.body)).await
     }
 
     /// What is done with every reply, however it arrived: its facts, cookies, Cloudflare
     /// challenges, refusals, and the body.
+    #[allow(clippy::too_many_arguments)] // the parts of a reply, from two kinds of sender
     async fn conclude(
         &self,
+        url: &str,
         sent: Instant,
         status: u16,
         headers: Vec<(String, String)>,
@@ -221,6 +223,7 @@ impl Engine {
             content_type,
             location,
             raw_len: body.len(),
+            leftover: if status == 200 { crate::leftover::read(url, &body) } else { None },
             body: String::from_utf8_lossy(&body).into_owned(),
             elapsed_ms: sent.elapsed().as_millis() as u64,
             meta,

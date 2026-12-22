@@ -10,7 +10,9 @@ use clap::Parser;
 /// Only use it on sites you own or are allowed to test.
 #[derive(Parser, Debug)]
 #[command(name = "fuzztally", version, about, long_about = None)]
-#[command(after_help = "To let an AI agent scan the sites you allow, see: fuzztally mcp --help")]
+#[command(
+    after_help = "Other commands:\n  fuzztally lists [NAME]   the built-in wordlists, or the words of one\n  fuzztally mcp --help     let an AI agent scan the sites you allow\n  fuzztally skill          print a skill file that teaches an agent to use fuzztally"
+)]
 pub struct Args {
     /// Target URL, with the marker in it, e.g. https://site.test/TALLY. Repeat for several
     /// sites; they must have the same path after the host
@@ -20,7 +22,7 @@ pub struct Args {
     /// Find virtual hosts: try each word as WORD.DOMAIN on the server named by -u. The name
     /// is sent as the Host header and, over https, as the TLS server name (SNI). Use -k if
     /// the server's certificate does not cover the names
-    #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["urls_file", "request", "recursion", "crawl", "backups", "follow_redirects", "proxy", "replay_proxy", "target_words", "extensions", "raw_path", "params"])]
+    #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["urls_file", "request", "recursion", "crawl", "backups", "follow_redirects", "proxy", "replay_proxy", "target_words", "leftovers", "archive", "url_list", "extensions", "raw_path", "params"])]
     pub vhost: Option<String>,
 
     /// A file of target URLs, one per line (same rules as several -u)
@@ -37,7 +39,8 @@ pub struct Args {
     pub scheme: Option<String>,
 
     /// Wordlist, as `file` (uses the default marker) or `file:NAME`; `-` reads it from
-    /// standard input. Repeat for several lists.
+    /// standard input. Built-in lists start with @, like @leaks or @common,@api; `fuzztally
+    /// lists` shows them. Repeat for several lists.
     #[arg(short = 'w', long = "wordlist", required = true, allow_hyphen_values = true)]
     pub wordlists: Vec<String>,
 
@@ -75,7 +78,8 @@ pub struct Args {
     pub marker: String,
 
     /// Also try every word with these extensions, like php,bak (or .php,.bak): `admin`,
-    /// `admin.php`, `admin.bak`. Applies to the list of the default marker.
+    /// `admin.php`, `admin.bak`. `auto` stands for the ones the site gives away by its
+    /// cookies, headers and links. Applies to the list of the default marker.
     #[arg(short = 'e', long, value_name = "LIST")]
     pub extensions: Option<String>,
 
@@ -171,7 +175,7 @@ pub struct Args {
     #[arg(long, value_name = "LIST")]
     pub recursion_status: Option<String>,
 
-    /// After each folder, look for old copies of every file found: NAME.bak, NAME~, .NAME.swp and the like
+    /// Look for old copies: NAME.bak, NAME~, .NAME.swp, NAME_old and the like for every file found, NAME.zip for every folder, HOST.zip and HOST.sql for the site
     #[arg(long)]
     pub backups: bool,
 
@@ -188,7 +192,23 @@ pub struct Args {
     #[arg(long, default_value_t = 3, value_name = "N")]
     pub crawl_depth: usize,
 
-    /// The most paths --crawl takes from pages in one run
+    /// In every folder found, look for files that list other files (.DS_Store, .git/index, .gitignore, .svn, CVS), and ask for the names in them. The URL must end with the marker.
+    #[arg(long)]
+    pub leftovers: bool,
+
+    /// Also ask for the paths a web archive has seen on this host. Sends the host name to web.archive.org, and nothing else
+    #[arg(long)]
+    pub archive: bool,
+
+    /// The archive to ask, if not web.archive.org: any server with the same CDX interface
+    #[arg(long, value_name = "URL", default_value = crate::sources::ARCHIVE, hide_default_value = true)]
+    pub archive_server: String,
+
+    /// Also ask for the paths in this file: URLs or paths, one per line, a HAR recording, or an OpenAPI description. Other hosts in it are left out
+    #[arg(long, value_name = "FILE")]
+    pub url_list: Option<String>,
+
+    /// The most paths --crawl, --leftovers, --archive and --url-list ask for in one run
     #[arg(long, default_value_t = 2000, value_name = "N")]
     pub crawl_max: usize,
 
@@ -283,6 +303,19 @@ pub struct Args {
 }
 
 impl Args {
+    /// The option that takes names from outside the wordlist, if one is used.
+    pub fn follows(&self) -> Option<&'static str> {
+        [(self.crawl, "--crawl"), (self.leftovers, "--leftovers"), (self.archive, "--archive"), (self.url_list.is_some(), "--url-list")]
+            .into_iter()
+            .find_map(|(on, name)| on.then_some(name))
+    }
+
+    /// The extensions given with -e, without `auto`, and whether `auto` is among them.
+    pub fn extension_words(&self) -> (Vec<&str>, bool) {
+        let all: Vec<&str> = self.extensions.iter().flat_map(|e| e.split(',')).map(str::trim).filter(|e| !e.is_empty()).collect();
+        (all.iter().copied().filter(|e| *e != "auto").collect(), all.contains(&"auto"))
+    }
+
     /// Turns --match, --filter and the short flags into one `Filter`.
     pub fn build_filter(&self) -> Result<Filter, String> {
         let mut f = Filter::default();

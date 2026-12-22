@@ -2,13 +2,27 @@ mod app;
 
 use app::{finish, report, scan, text::fail};
 use clap::Parser;
-use fuzztally::{cli::Args, mcp, prepare::prepare};
+use fuzztally::{cli::Args, lists, mcp, prepare::prepare, skill};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut raw = std::env::args().skip(1);
-    if raw.next().as_deref() == Some("mcp") {
-        return mcp::main(raw);
+    match raw.next().as_deref() {
+        Some("mcp") => return mcp::main(raw),
+        Some("skill") => {
+            print!("{}", skill::TEXT);
+            return ExitCode::SUCCESS;
+        }
+        Some("lists") => {
+            return match lists::command(raw.next().as_deref()) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        _ => {}
     }
     // clap exits with 2 on a usage error, which here means "words left unfinished".
     // Usage errors exit with 1 instead; --help and --version still exit with 0.

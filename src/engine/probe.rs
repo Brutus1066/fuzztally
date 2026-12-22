@@ -136,6 +136,7 @@ mod tests {
             raw_len: 0,
             elapsed_ms: 0,
             meta: Default::default(),
+            leftover: None,
         };
         let out = with_words(&r, &["q7x2k9a1b0".into(), "same".into()], &["server".into(), "same".into()]);
         assert_eq!(out.body, "server, Server, SERVER, serverserver and page");

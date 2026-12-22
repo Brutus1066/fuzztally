@@ -151,15 +151,16 @@ fn apply_vhost(
 /// The options that build further URLs need the marker in a known place.
 fn check_modes(args: &Args, specs: &[WordlistSpec], template: &Template) -> Result<(), Box<dyn std::error::Error>> {
     let url = &template.url;
-    if args.crawl {
+    if let Some(option) = args.follows() {
         if !(template.method.eq_ignore_ascii_case("GET") || template.method.eq_ignore_ascii_case("HEAD")) || template.body.is_some() {
-            return Err(
-                "--crawl only reads: it needs a GET or HEAD request without a body, so nothing is posted to the pages it finds".into()
-            );
+            return Err(format!(
+                "{option} only reads: it needs a GET or HEAD request without a body, so nothing is posted to the pages it finds"
+            )
+            .into());
         }
         if specs.len() != 1 || url.contains('?') || url.contains('#') || !url.ends_with(&format!("/{}", specs[0].name)) {
             return Err(format!(
-                "--crawl needs one wordlist and the marker as the last part of the URL, like https://site.test/{}",
+                "{option} needs one wordlist and the marker as the last part of the URL, like https://site.test/{}",
                 specs[0].name
             )
             .into());
@@ -184,6 +185,13 @@ fn check_modes(args: &Args, specs: &[WordlistSpec], template: &Template) -> Resu
             return Err(format!("--backups needs the marker in the path of the URL, like https://site.test/{}", specs[0].name).into());
         }
     }
+    if args.extension_words().1 && (specs.len() != 1 || !whole_path_part(url, &specs[0].name)) {
+        return Err(format!(
+            "-e auto needs one wordlist and the marker as a whole part of the path, like https://site.test/{}",
+            specs[0].name
+        )
+        .into());
+    }
     if args.target_words && !specs.iter().any(|s| whole_path_part(url, &s.name)) {
         return Err(format!(
             "--target-words needs a marker as a whole part of the path, like https://site.test/{}/ or https://site.test/{}",
@@ -198,7 +206,10 @@ fn check_modes(args: &Args, specs: &[WordlistSpec], template: &Template) -> Resu
 /// `-e`: the extensions, and which list they are added to.
 fn extensions_for(args: &Args, specs: &[WordlistSpec]) -> Result<(Vec<String>, Option<usize>), Box<dyn std::error::Error>> {
     let Some(raw) = &args.extensions else { return Ok((vec![], None)) };
-    let extensions = extension_list(raw)?;
+    let (given, auto) = args.extension_words();
+    // those of `auto` are added once the site has been asked
+    let extensions =
+        if auto && given.is_empty() { vec![] } else { extension_list(if auto { given.join(",") } else { raw.clone() }.as_str())? };
     if args.mode == wordlist::Mode::Pitchfork {
         return Err("-e cannot be used with --mode pitchfork: the extra words would pair with the wrong words of the other lists".into());
     }
@@ -238,6 +249,8 @@ fn load_lists(
         let mut l = if s.path == "-" {
             s.path = "standard input".into();
             stdin_list(args.ignore_comments)?
+        } else if let Some(built_in) = crate::lists::get(&s.path) {
+            Wordlist { words: built_in?, duplicates_removed: 0 }
         } else {
             let found = wordlist::locate(&s.path);
             if let Some(from) = &found.note {
@@ -249,7 +262,7 @@ fn load_lists(
         if l.duplicates_removed > 0 {
             warnings.push(format!("{}: {} repeated lines removed, {} words kept", s.path, l.duplicates_removed, l.words.len()));
         }
-        if ext_list == Some(i) {
+        if ext_list == Some(i) && !extensions.is_empty() {
             let before = l.words.len();
             l.words = with_extensions(&l.words, &extensions);
             warnings.push(format!("-e: {} words with {} became {}", before, plural_ext(extensions.len()), l.words.len()));
@@ -394,7 +407,7 @@ fn extension_list(raw: &str) -> Result<Vec<String>, String> {
 
 /// Every word, each followed by itself with every extension. Folder words (ending with
 /// `/`) get none. A name already in the list is not added twice.
-fn with_extensions(words: &[String], exts: &[String]) -> Vec<String> {
+pub fn with_extensions(words: &[String], exts: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for w in words {

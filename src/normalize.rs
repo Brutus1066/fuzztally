@@ -73,6 +73,45 @@ fn replace_bounded(s: &str, form: &str) -> String {
     out
 }
 
+/// The start of a sent text that a page shows cut short: `performance-da...` for
+/// `performance-dashboard`. Not-found pages do this to long words, and what is left must be
+/// cut out too, or every long word would seem to have a page of its own. Dots right behind
+/// the piece show that it was cut; without them it has to be long.
+pub fn cut_forms(text: &str, strip: &[&str]) -> Vec<String> {
+    const DOTS: &[&str] = &["...", "\u{2026}", "&hellip;", "&#8230;"];
+    const WITH_DOTS: usize = 4;
+    const WITHOUT: usize = 16;
+    /// Places looked at in one page, so that a page full of dots costs little.
+    const MAX_PLACES: usize = 200;
+    // the longest start of `w` that `end` ends with
+    let start_at = |w: &str, end: &str, least: usize| {
+        w.char_indices().map(|(i, _)| i).rev().find(|&i| i >= least && end.ends_with(&w[..i])).map(|i| w[..i].to_string())
+    };
+    let mut out = Vec::new();
+    for dots in DOTS {
+        for (at, _) in text.match_indices(dots).take(MAX_PLACES) {
+            for w in strip {
+                if let Some(piece) = start_at(w, &text[..at], WITH_DOTS) {
+                    out.push(piece + dots);
+                }
+            }
+        }
+    }
+    for w in strip.iter().filter(|w| w.len() > WITHOUT) {
+        let Some(first) = w.get(..WITHOUT) else { continue };
+        for (at, _) in text.match_indices(first).take(MAX_PLACES) {
+            let same = w.char_indices().zip(text[at..].chars()).take_while(|((_, a), b)| a == b).last();
+            let end = same.map_or(0, |((i, c), _)| i + c.len_utf8());
+            if end < w.len() && !text[at + end..].chars().next().is_some_and(is_word_char) {
+                out.push(w[..end].to_string());
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// `strip` holds what was sent: put the longest first (full URL, then path, then the words)
 /// so a reflected path is removed whole before its parts are looked at.
 pub fn normalize(text: &str, strip: &[&str]) -> String {
@@ -153,6 +192,25 @@ mod tests {
     fn non_ascii_text_is_safe() {
         assert_eq!(normalize("é js ü", &["js"]), "é \u{0}w ü");
         assert_eq!(normalize("éjs", &["js"]), "éjs");
+    }
+
+    #[test]
+    fn words_a_page_cuts_short() {
+        let page = |w: &str| format!("<title>{}... missing</title>nothing at /cut/{}\u{2026}", &w[..10], &w[..6]);
+        let norm = |w: &str| {
+            let path = format!("/cut/{w}");
+            let sent = [path.as_str(), w];
+            let cut = cut_forms(&page(w), &sent);
+            let all: Vec<&str> = sent.into_iter().chain(cut.iter().map(String::as_str)).collect();
+            normalize(&page(w), &all)
+        };
+        assert_eq!(norm("performance-dashboard"), norm("q8x7k2m1p0a9b8c7d6e5f"));
+        // cut with no sign of it: only a long piece counts
+        assert_eq!(cut_forms("no administration-pan here", &["administration-panel"]), ["administration-pan"]);
+        assert!(cut_forms("the performance page", &["performance-dashboard"]).is_empty());
+        // the start of a longer word is not a cut
+        assert!(cut_forms("internationalizations", &["internationalization-x"]).is_empty());
+        assert!(cut_forms("wait... and see", &["admin"]).is_empty());
     }
 
     #[test]

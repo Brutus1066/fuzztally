@@ -1,6 +1,6 @@
 //! What a response looks like, reduced to the parts that tell pages apart.
 
-use crate::normalize::normalize;
+use crate::normalize::{cut_forms, normalize};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -20,6 +20,9 @@ pub struct Response {
     pub elapsed_ms: u64,
     /// Headers that say something about the server. Not part of the fingerprint.
     pub meta: crate::insight::Meta,
+    /// Set when the body is a file that lists the names of other files, read from its bytes
+    /// as they came. Not part of the fingerprint.
+    pub leftover: Option<crate::leftover::Leftover>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +41,9 @@ pub struct Fingerprint {
 
 impl Fingerprint {
     pub fn of(r: &Response, words: &[&str]) -> Fingerprint {
-        let norm = normalize(&r.body, words);
+        let cut = cut_forms(&r.body, words);
+        let all: Vec<&str> = words.iter().copied().chain(cut.iter().map(String::as_str)).collect();
+        let norm = normalize(&r.body, &all);
         let title =
             TITLE.captures(&norm).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" ")).map(|t| t.chars().take(200).collect());
         Fingerprint {
@@ -102,6 +107,7 @@ mod tests {
             raw_len: body.len(),
             elapsed_ms: 0,
             meta: Default::default(),
+            leftover: None,
         }
     }
 

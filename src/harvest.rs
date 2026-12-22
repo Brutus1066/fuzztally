@@ -5,7 +5,7 @@
 //! so they are scanned and accounted for like every other word. A resume file keeps them,
 //! so a resumed scan uses the same words even if the site has changed.
 
-use crate::engine::{Options, build_client, describe};
+use crate::engine::{Options, build_client, describe, runtime};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -314,6 +314,93 @@ pub async fn seeds(page_url: &str, headers: &[(String, String)], opts: &Options)
     Ok((urls, s.requests))
 }
 
+/// (what gives it away, extensions): what runs a site, by a cookie or header it sends.
+const SIGNS: &[(&str, &[&str])] = &[
+    ("php", &["php"]),
+    ("asp.net", &["aspx", "asmx", "ashx"]),
+    ("aspsessionid", &["asp"]),
+    ("jsessionid", &["jsp", "do", "action"]),
+    ("servlet", &["jsp", "do", "action"]),
+    ("cfid", &["cfm"]),
+    ("coldfusion", &["cfm"]),
+    ("mod_perl", &["pl", "cgi"]),
+];
+
+/// Extensions that say how a page is made. Seen in a link, each speaks for itself.
+const PAGE_EXT: &[&str] = &[
+    "php", "php3", "php4", "php5", "phtml", "asp", "aspx", "asmx", "ashx", "jsp", "jspx", "jsf", "do", "action", "cfm", "cgi", "pl", "py",
+    "nsf", "dll", "html", "htm", "shtml",
+];
+
+/// The extensions a reply gives away, by its headers and by the links on the page.
+fn extensions_of(headers: &[(String, String)], links: &[String]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |e: &'static str| {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    };
+    for (k, v) in headers {
+        let said = match k.as_str() {
+            // the names of cookies, not their values
+            "set-cookie" => v.split('=').next().unwrap_or("").to_ascii_lowercase(),
+            "server" | "x-powered-by" | "x-generator" => v.to_ascii_lowercase(),
+            "x-aspnet-version" => "asp.net".into(),
+            _ => continue,
+        };
+        for (_, exts) in SIGNS.iter().filter(|(sign, _)| said.contains(sign)) {
+            exts.iter().for_each(|e| add(e));
+        }
+    }
+    for l in links {
+        let last = l.split(['?', '#', ';']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        if let Some((_, ext)) = last.rsplit_once('.')
+            && let Some(e) = PAGE_EXT.iter().find(|e| ext.eq_ignore_ascii_case(e))
+        {
+            add(e);
+        }
+    }
+    out
+}
+
+/// For `-e auto`: the extensions that the page at `page_url` gives away, and the requests
+/// that took. Redirects on the site are followed, and speak too.
+pub fn extensions_blocking(page_url: &str, headers: &[(String, String)], opts: &Options) -> Result<(Vec<&'static str>, u64), String> {
+    let client = build_client(opts, opts.proxy.as_deref())?;
+    runtime()?.block_on(async {
+        let mut url = page_url.to_string();
+        let mut out: Vec<&'static str> = Vec::new();
+        for sent in 1..=MAX_REDIRECTS as u64 + 1 {
+            let mut b = client.get(&url);
+            for (k, v) in headers {
+                b = b.header(k, v);
+            }
+            let mut resp = b.send().await.map_err(|e| describe(&e))?;
+            let said: Vec<(String, String)> =
+                resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+            let to = said.iter().find(|(k, _)| k == "location").and_then(|(_, v)| resolve(&url, v));
+            let mut body = Vec::new();
+            while body.len() < opts.max_body
+                && let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))?
+            {
+                body.extend_from_slice(&chunk);
+            }
+            let mut links: Vec<String> = html_links(&String::from_utf8_lossy(&body)).iter().filter_map(|l| resolve(&url, l)).collect();
+            links.extend(to.clone());
+            for e in extensions_of(&said, &links) {
+                if !out.contains(&e) {
+                    out.push(e);
+                }
+            }
+            match to {
+                Some(next) if resp.status().is_redirection() => url = next,
+                _ => return Ok((out, sent)),
+            }
+        }
+        Ok((out, MAX_REDIRECTS as u64 + 1))
+    })
+}
+
 pub fn collect_blocking(page_url: &str, headers: &[(String, String)], opts: &Options, known: &[String]) -> Result<Harvest, String> {
     runtime()?.block_on(collect(page_url, headers, opts, known))
 }
@@ -322,13 +409,19 @@ pub fn seeds_blocking(page_url: &str, headers: &[(String, String)], opts: &Optio
     runtime()?.block_on(seeds(page_url, headers, opts))
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_a_site_gives_away() {
+        let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert_eq!(extensions_of(&h("x-powered-by", "PHP/7.4"), &[]), ["php"]);
+        assert_eq!(extensions_of(&h("set-cookie", "ASPSESSIONIDQQ=abc; path=/"), &[]), ["asp"]);
+        assert_eq!(extensions_of(&h("set-cookie", "theme=php"), &[]), Vec::<&str>::new(), "a value is no sign");
+        let links = ["/a/Index.CFM?x=1.php", "/logo.png", "/view.jsp;jsessionid=1", "/v1.2/about"].map(String::from);
+        assert_eq!(extensions_of(&[], &links), ["cfm", "jsp"]);
+    }
 
     #[test]
     fn links_from_html() {

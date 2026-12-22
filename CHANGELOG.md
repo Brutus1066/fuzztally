@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0
+
+Finds names no wordlist has, and needs no wordlist to start.
+
+- `--leftovers` looks for `.DS_Store`, `.git/index`, `.gitignore`, `.svn/entries`, `.svn/wc.db` and `CVS/Entries` in every folder found, reads the file names in them, and asks for each one with the usual checks. On a Git checkout served without directory listings it found 66 of 67 project files; 0.10.0 found 1 with the same words.
+- Built-in wordlists: `-w @common`, `@api`, `@modern`, `@legacy`, `@leaks` or `@all`, several with a comma. `fuzztally lists` shows and prints them.
+- `--archive` asks for the paths a web archive has seen on the host. It sends the host name to web.archive.org, never a private name, header or cookie. `--archive-server` names another one.
+- `--url-list FILE` checks a list you have: URLs, a HAR recording or an OpenAPI description.
+- `-e auto` adds the extensions the site gives away by its cookies, headers and links.
+- `--backups` tries 25 names for a file instead of 10 (`NAME.txt`, `STEM_old.EXT`, `Copy of NAME` and others), packed copies of folders, and copies named after the host.
+- `fuzztally skill` prints a skill file for AI agents. The MCP `scan` tool takes built-in lists, `leftovers` and `auto` extensions.
+- `--crawl` reads the addresses in a Java `WEB-INF/web.xml`.
+- New tags: `ds-store`, `svn-repository`, `cvs-repository`, `ignore-file`, `terraform-state`, `compose-file`, `agent-config`, `actuator`, `password-hashes`, `frontpage`, `anthropic-key`, `openai-key`, `gitlab-token`, `npm-token`; Access databases count as `database-file`, ASP.NET trace and ELMAH pages as `debug-page`.
+- Fixed: with `--crawl --backups`, a folder got one old-copy check, so files found there later, by a link, had none.
+- Fixed: a resumed `--crawl` scan did only the first of several saved jobs for the same folder and dropped the others without a word.
+- Fixed: a not-found page that shows long words cut short (`performance-da...`) made long words look found. This was a known limit of 0.10.0.
+- `found_by` in reports can now also be `leftover`, `archive` or `url-list`. A resume file written by 0.10.0 for a scan with `--backups` or `--crawl` still works.
+
 ## 0.10.0
 
 A review of the scan engine. Each fix has a test that failed before it.

@@ -217,7 +217,7 @@ fn lasting_change_stops_and_leaves_words_to_resume() {
 // ---- step 6: recursion, filters, output ----
 
 use fuzztally::filter::{self, Filter};
-use fuzztally::run::{self, Recursion};
+use fuzztally::run::{self, Follow, Recursion};
 
 fn run_rec(s: &Server, words: &[&str], extra: &[&str], depth: usize) -> (run::Run, TempDir) {
     let d = tempfile::tempdir().unwrap();
@@ -232,7 +232,7 @@ fn run_rec(s: &Server, words: &[&str], extra: &[&str], depth: usize) -> (run::Ru
     let opts = Options { concurrency: 8, ..Options::default() };
     let filter = args.build_filter().unwrap();
     let start = run::Start::fresh(&plan);
-    let r = run::run(&plan, &opts, &filter, Some(&rec), false, None, start, &mut |_| {}).unwrap();
+    let r = run::run(&plan, &opts, &filter, Some(&rec), false, &Follow::default(), start, &mut |_| {}).unwrap();
     (r, d)
 }
 
@@ -297,6 +297,22 @@ fn a_folder_is_scanned_once() {
     assert_eq!(urls.len(), unique.len(), "{urls:?}");
 }
 
+/// Up to 0.10 the second of two crawl jobs for one folder was dropped when a scan was
+/// resumed, and its words with it.
+#[test]
+fn every_named_job_of_a_folder_is_done() {
+    let s = Server::start(Config::default());
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("w.txt");
+    std::fs::write(&p, "nothing\n").unwrap();
+    let url = s.url("/bc/TALLY");
+    let plan = prepare(&Args::parse_from(["fuzztally", "-u", &url, "-w", p.to_str().unwrap()])).unwrap();
+    let job = |w: &str| run::Job { kind: run::JobKind::Crawl, url: url.clone(), depth: 1, words: Some(vec![w.into()]), only: None };
+    let start = run::Start { jobs: vec![job("app.php"), job("index.html")], done: vec![], asked: vec![] };
+    let r = run::run(&plan, &Options::default(), &Filter::default(), None, false, &Follow::default(), start, &mut |_| {}).unwrap();
+    assert_eq!(shown_urls(&r).len(), 2);
+}
+
 #[test]
 fn filter_expressions_hide_but_account_for_hits() {
     let s = Server::start(Config::default());
@@ -308,7 +324,7 @@ fn filter_expressions_hide_but_account_for_hits() {
     let f: Filter = args.build_filter().unwrap();
     let plan = prepare(&args).unwrap();
     let start = run::Start::fresh(&plan);
-    let r = run::run(&plan, &Options::default(), &f, None, false, None, start, &mut |_| {}).unwrap();
+    let r = run::run(&plan, &Options::default(), &f, None, false, &Follow::default(), start, &mut |_| {}).unwrap();
     assert_eq!(r.folders[0].shown.len(), 0);
     assert_eq!(r.folders[0].hidden, 1);
     assert_eq!(r.folders[0].report.tally().found, 1, "still counted as found");

@@ -11,7 +11,8 @@ use fuzztally::filter::Filter;
 use fuzztally::harvest;
 use fuzztally::prepare::Plan;
 use fuzztally::resume::{self, Saved, SavedJob, State};
-use fuzztally::run::{self, Crawl, FolderReport, JobKind, Recursion, Run, Start};
+use fuzztally::run::{self, FolderReport, Follow, JobKind, Recursion, Run, Start};
+use fuzztally::{leftover, sources};
 use std::io::IsTerminal;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,9 +28,9 @@ pub struct Scan<'a> {
     /// The earlier report given with --compare.
     pub baseline: Option<Baseline>,
     pub started: Instant,
-    /// Requests spent reading the site before the scan (`--target-words`, `--crawl`).
+    /// Requests spent reading the site before the scan (`--target-words`, `--crawl`, `-e auto`).
     pub setup_requests: u64,
-    /// The words `--target-words` added.
+    /// The words `--target-words` and `-e auto` added.
     pub added: Vec<String>,
     /// Jobs an earlier run finished, carried into the next resume file.
     pub carried: Vec<SavedJob>,
@@ -41,6 +42,9 @@ pub struct Scan<'a> {
 pub fn dry_run(args: &Args, plan: &Plan) {
     if args.target_words {
         eprintln!("note: --target-words reads nothing with --dry-run, which sends nothing");
+    }
+    if args.extension_words().1 {
+        eprintln!("note: -e auto adds nothing with --dry-run, which sends nothing");
     }
     let names: Vec<&str> = plan.specs.iter().map(|s| s.name.as_str()).collect();
     if plan.targets.len() > 1 {
@@ -106,8 +110,8 @@ fn options(args: &Args, plan: &Plan, progress: Arc<Progress>, started: Instant) 
         progress: Some(progress),
         ..Options::default()
     };
-    // scripts and source maps are large, and --crawl reads them
-    Ok(if args.crawl { Options { max_body: 4 << 20, ..opts } } else { opts })
+    // scripts, source maps and Git indexes are large, and are read for names
+    Ok(if args.crawl || args.leftovers { Options { max_body: 4 << 20, ..opts } } else { opts })
 }
 
 /// Announces hits as they are confirmed. Only on a terminal: with the output redirected,
@@ -137,6 +141,14 @@ fn params_list(args: &Args) -> Result<Option<String>, String> {
         Some("") => Ok(Some(fuzztally::params::BUILT_IN.to_string())),
         Some(path) => std::fs::read_to_string(path).map(Some).map_err(|e| format!("--params: could not read {path}: {e}")),
     }
+}
+
+/// The entries of `--url-list`, read before anything is sent.
+fn url_list(args: &Args) -> Result<Vec<String>, String> {
+    let Some(path) = &args.url_list else { return Ok(vec![]) };
+    let bytes = std::fs::read(path).map_err(|e| format!("--url-list: could not read {path}: {e}"))?;
+    let list = sources::read_list(&String::from_utf8_lossy(&bytes));
+    if list.is_empty() { Err(format!("--url-list: {path} has no URLs")) } else { Ok(list) }
 }
 
 /// The `--compare` report, read before anything is sent.
@@ -180,7 +192,19 @@ fn resume_extra(a: &Args, targets: &[String]) -> String {
     if a.crawl {
         e.push_str(&format!("crawl {} {};", a.crawl_depth, a.crawl_max));
     }
-    if a.recursion || a.backups || a.crawl {
+    if a.leftovers {
+        e.push_str(&format!("leftovers {};", a.crawl_max));
+    }
+    if a.archive {
+        e.push_str("archive;");
+    }
+    if let Some(f) = &a.url_list {
+        e.push_str(&format!("url-list {f};"));
+    }
+    if a.extension_words().1 {
+        e.push_str("ext-auto;");
+    }
+    if a.recursion || a.backups || a.follows().is_some() {
         // the filters decide which hits are entered as folders or get old-copy checks
         e.push_str(&format!(
             "filters {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?};",
@@ -195,15 +219,8 @@ fn site_headers(plan: &Plan) -> Vec<(String, String)> {
     plan.template.headers.iter().filter(|(k, v)| !plan.specs.iter().any(|s| k.contains(&s.name) || v.contains(&s.name))).cloned().collect()
 }
 
-/// The words to add to the wordlist: saved by an earlier run, or read from the target for
-/// `--target-words`. Also returns how many requests that cost.
-fn target_words(args: &Args, plan: &Plan, opts: &Options, saved: Option<&Saved>) -> Result<(Vec<String>, u64), String> {
-    if let Some(s) = saved {
-        return Ok((s.added.clone(), 0));
-    }
-    if !args.target_words {
-        return Ok((vec![], 0));
-    }
+/// The words read from the target for `--target-words`, and how many requests that cost.
+fn target_words(plan: &Plan, opts: &Options) -> Result<(Vec<String>, u64), String> {
     let list = plan.path_list().expect("checked by prepare");
     let page = plan.folder_url(list);
     let found =
@@ -216,6 +233,38 @@ fn target_words(args: &Args, plan: &Plan, opts: &Options, saved: Option<&Saved>)
     Ok((found.words, found.requests))
 }
 
+/// The words `-e auto` adds: those of the list with the extensions the targets give away.
+/// Also returns how many requests that cost.
+fn auto_extensions(plan: &Plan, opts: &Options) -> (Vec<String>, u64) {
+    let headers = site_headers(plan);
+    let (mut exts, mut spent) = (Vec::new(), 0);
+    for t in &plan.targets {
+        let mut one = plan.clone();
+        one.template.url = t.clone();
+        let page = one.folder_url(0);
+        match harvest::extensions_blocking(&page, &headers, opts) {
+            Ok((found, requests)) => {
+                spent += requests;
+                exts.extend(found.into_iter().map(str::to_string));
+            }
+            Err(e) => eprintln!("note: -e auto could not read {page} ({e})"),
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    exts.retain(|e| seen.insert(e.clone()));
+    if exts.is_empty() {
+        eprintln!("note: -e auto: the site gives no extension away, so none was added");
+        return (vec![], spent);
+    }
+    let words = &plan.lists[0].words;
+    let have: std::collections::HashSet<&String> = words.iter().collect();
+    // a word that has an extension already is a file name
+    let plain: Vec<String> = words.iter().filter(|w| !w.trim_start_matches('.').contains('.')).cloned().collect();
+    let added: Vec<String> = fuzztally::prepare::with_extensions(&plain, &exts).into_iter().filter(|w| !have.contains(w)).collect();
+    eprintln!("note: -e auto: the site uses {}; {} added", exts.join(", "), plural(added.len(), "word", "words"));
+    (added, spent)
+}
+
 fn add_words(plan: &mut Plan, added: &[String]) -> Result<(), String> {
     if added.is_empty() {
         return Ok(());
@@ -223,7 +272,7 @@ fn add_words(plan: &mut Plan, added: &[String]) -> Result<(), String> {
     let left_out = plan.add_words(plan.path_list().expect("checked by prepare"), added)?;
     if !left_out.is_empty() {
         eprintln!(
-            "note: --target-words: {} not sent, because the URL would change on the way: {}",
+            "note: words of the site: {} not sent, because the URL would change on the way: {}",
             plural(left_out.len(), "word", "words"),
             left_out.join(", ")
         );
@@ -244,38 +293,69 @@ fn starting_jobs(plan: &Plan, saved: Option<&Saved>, resume_path: &str) -> (Star
     }
     eprintln!("{line}");
     let marker = &plan.specs[0].name;
+    // what every saved job covers, so that nothing found again is asked for again
     let asked = s
         .jobs
         .iter()
-        .filter(|j| j.kind == JobKind::Crawl)
         .flat_map(|j| {
             let dir = j.url.strip_suffix(marker.as_str()).unwrap_or(&j.url);
-            j.words.iter().flatten().map(move |w| format!("{dir}{w}"))
+            j.words.as_ref().unwrap_or(&plan.lists[0].words).iter().map(move |w| format!("{dir}{w}"))
         })
         .collect();
     (Start { jobs, done: done.iter().map(|j| (j.kind, j.url.clone())).collect(), asked }, done)
 }
 
-/// What `--crawl` starts from. A resumed scan keeps the jobs it saved and reads nothing again.
-fn crawl_settings(args: &Args, plan: &Plan, opts: &Options, resumed: bool) -> (Option<Crawl>, u64) {
-    if !args.crawl {
-        return (None, 0);
+/// The names from outside the wordlist: the settings, and what is known before the scan. A
+/// resumed scan keeps the jobs it saved and reads nothing again. Also returns how many
+/// requests that cost the site.
+fn names_to_follow(args: &Args, plan: &Plan, opts: &Options, listed: &[String], resumed: bool) -> (Follow, u64) {
+    let mut follow = Follow {
+        max_depth: if args.crawl { args.crawl_depth } else { 0 },
+        leftovers: args.leftovers,
+        max_paths: args.crawl_max,
+        seeds: vec![],
+    };
+    let mut spent = 0;
+    if resumed || args.follows().is_none() {
+        return (follow, 0);
     }
-    let (mut seeds, mut spent) = (Vec::new(), 0);
-    if !resumed {
-        let headers = site_headers(plan);
-        for t in &plan.targets {
-            let page = t.strip_suffix(plan.specs[0].name.as_str()).unwrap_or(t);
+    let headers = site_headers(plan);
+    let count = |n: usize| plural(n, "path", "paths");
+    let mut elsewhere = 0;
+    for t in &plan.targets {
+        let page = t.strip_suffix(plan.specs[0].name.as_str()).unwrap_or(t);
+        if args.crawl {
             match harvest::seeds_blocking(page, &headers, opts) {
                 Ok((urls, requests)) => {
                     spent += requests;
-                    seeds.extend(urls);
+                    follow.seeds.push((JobKind::Crawl, urls));
                 }
                 Err(e) => eprintln!("note: --crawl could not read {page} ({e})"),
             }
         }
+        if args.leftovers {
+            follow.seeds.push((JobKind::Leftover, leftover::FILES.iter().map(|f| format!("{page}{f}")).collect()));
+        }
+        if !listed.is_empty() {
+            let paths = sources::onto(t, listed.iter().cloned());
+            elsewhere += paths.elsewhere;
+            follow.seeds.push((JobKind::Listed, paths.urls));
+        }
+        if args.archive {
+            eprintln!("note: --archive: asking {}, which can take a minute", args.archive_server);
+            match sources::archive(t, &args.archive_server, opts) {
+                Ok(paths) => {
+                    eprintln!("note: --archive: the archive has seen {} on this host", count(paths.urls.len()));
+                    follow.seeds.push((JobKind::Archive, paths.urls));
+                }
+                Err(e) => eprintln!("note: --archive gave nothing for {page} ({e})"),
+            }
+        }
     }
-    (Some(Crawl { max_depth: args.crawl_depth, max_paths: args.crawl_max, seeds }), spent)
+    if elsewhere > 0 {
+        eprintln!("note: --url-list: {} on other hosts left out", plural(elsewhere, "URL", "URLs"));
+    }
+    (follow, spent)
 }
 
 /// Scans, printing each folder as it is finished. Also returns the `--params` names,
@@ -297,6 +377,7 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
     let (opts, live) = with_live_hits(opts, args, url_shows_words && plan.connect.is_none(), &filter, status.as_ref());
     let params = params_list(args)?;
     let baseline = read_baseline(args, !url_shows_words)?;
+    let listed = url_list(args)?;
     check(args, &opts)?;
 
     let extra = resume_extra(args, &plan.targets);
@@ -304,13 +385,27 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
     let resume_path = args.resume.clone().unwrap_or_else(|| "fuzztally.resume".into());
     let saved: Option<Saved> = args.resume.as_ref().map(|path| resume::read(path, &plan, &extra)).transpose()?;
 
-    let (added, mut setup_requests) = target_words(args, &plan, &opts, saved.as_ref())?;
+    // words the site adds to the list: as saved by an earlier run, or read from it now
+    let mut added = saved.as_ref().map(|s| s.added.clone()).unwrap_or_default();
+    let mut setup_requests = 0;
     add_words(&mut plan, &added)?;
+    if saved.is_none() && args.target_words {
+        let (words, spent) = target_words(&plan, &opts)?;
+        add_words(&mut plan, &words)?;
+        added.extend(words);
+        setup_requests += spent;
+    }
+    if saved.is_none() && args.extension_words().1 {
+        let (words, spent) = auto_extensions(&plan, &opts);
+        add_words(&mut plan, &words)?;
+        added.extend(words);
+        setup_requests += spent;
+    }
     let (start, carried) = starting_jobs(&plan, saved.as_ref(), &resume_path);
-    let (crawl, spent) = crawl_settings(args, &plan, &opts, saved.is_some());
+    let (follow, spent) = names_to_follow(args, &plan, &opts, &listed, saved.is_some());
     setup_requests += spent;
 
-    let show_headers = recursion.is_some() || args.backups || args.crawl || plan.targets.len() > 1;
+    let show_headers = recursion.is_some() || args.backups || args.follows().is_some() || plan.targets.len() > 1;
     let ticker = status.as_ref().map(|s| s.start());
     let mut on_folder = |f: &FolderReport| {
         if let Some(s) = &status {
@@ -324,7 +419,7 @@ pub fn run<'a>(args: &'a Args, mut plan: Plan) -> Result<(Scan<'a>, Run, Option<
             live.settle(f);
         }
     };
-    let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, crawl.as_ref(), start, &mut on_folder);
+    let result = run::run(&plan, &opts, &filter, recursion.as_ref(), args.backups, &follow, start, &mut on_folder);
     if let (Some(s), Some(t)) = (&status, ticker) {
         s.finish(t);
     }

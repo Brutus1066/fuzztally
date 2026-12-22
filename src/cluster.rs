@@ -140,6 +140,7 @@ mod tests {
             raw_len: body.len(),
             elapsed_ms: 0,
             meta: Default::default(),
+            leftover: None,
         };
         Fingerprint::of(&r, &[word])
     }

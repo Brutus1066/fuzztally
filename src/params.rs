@@ -922,6 +922,7 @@ mod tests {
                     body,
                     elapsed_ms: 1,
                     meta: Default::default(),
+                    leftover: None,
                 })
             };
             std::future::ready(r)

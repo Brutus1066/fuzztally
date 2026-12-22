@@ -84,7 +84,7 @@ pub struct SavedJob {
     pub depth: usize,
     pub url: String,
     pub state: State,
-    /// The words of a copies or crawl job.
+    /// The words of every kind of job but a folder job.
     pub words: Option<Vec<String>>,
 }
 
@@ -197,10 +197,8 @@ fn parse(path: &str, text: &str) -> Result<(String, String, Saved), String> {
         let mut parts = rest.splitn(4, ' ');
         let (kind, depth, state, url) = (parts.next(), parts.next(), parts.next(), parts.next());
         let kind = match kind {
-            Some("folder") => JobKind::Folder,
-            Some("copies") => JobKind::Copies,
-            Some("crawl") => JobKind::Crawl,
-            _ => return Err(damaged(format!("unknown job in '{line}'"))),
+            Some(k) => JobKind::from_name(k).ok_or_else(|| damaged(format!("unknown job in '{line}'")))?,
+            None => return Err(damaged(format!("unknown job in '{line}'"))),
         };
         let depth: usize = depth.and_then(|d| d.parse().ok()).ok_or_else(|| damaged(format!("no depth in '{line}'")))?;
         let url = url.filter(|u| !u.is_empty()).ok_or_else(|| damaged(format!("no URL in '{line}'")))?.to_string();
@@ -282,6 +280,8 @@ mod tests {
             jobs: vec![
                 job(JobKind::Folder, 0, "http://h/TALLY", State::Part(vec![3, 9]), None),
                 job(JobKind::Copies, 0, "http://h/TALLY", State::Todo, Some(vec!["a.bak", "a~"])),
+                job(JobKind::Leftover, 1, "http://h/TALLY", State::Todo, Some(vec!["Old%20Site"])),
+                job(JobKind::Leftover, 2, "http://h/TALLY", State::Part(vec![0]), Some(vec![".DS_Store", "x"])),
                 job(JobKind::Folder, 1, "http://h/docs/TALLY", State::Done, None),
                 job(JobKind::Folder, 1, "http://h/a b/TALLY", State::Part(vec![]), None),
             ],

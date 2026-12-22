@@ -116,9 +116,9 @@ fn backups_find_old_copies_of_the_files_found() {
         hits(d.path(), "bk.json"),
         set(&["/bk/config.php", "/bk/index.html", "/bk/notes.txt", "/bk/config.php.bak", "/bk/.index.html.swp"])
     );
-    // ten names for each of the three files; login.php is the front controller's page
-    assert!(out.contains("(old copies of the files found, 30 names)"), "{out}");
-    assert!(out.contains("30 of the words were old-copy names"), "{out}");
+    // 25 names for each of the three files; login.php is the front controller's page
+    assert!(out.contains("(old copies of what was found, 75 names)"), "{out}");
+    assert!(out.contains("75 of the words were old-copy names"), "{out}");
     assert!(out.contains(" 0 unanswered"), "{out}");
 }
 

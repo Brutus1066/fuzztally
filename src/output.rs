@@ -48,7 +48,7 @@ pub struct Record {
     pub params: Vec<String>,
     pub allow: Vec<String>,
     pub api: Vec<Endpoint>,
-    /// `wordlist`, `crawl` or `old-copy`.
+    /// See `JobKind::found_by`.
     pub found_by: &'static str,
     /// Parameter names the page reacts to, with what gave them away (`--params`).
     pub found_params: Vec<(String, String)>,

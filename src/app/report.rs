@@ -41,11 +41,7 @@ pub fn record(r: &WordResult, h: &Hit, kind: JobKind, url_shows_words: bool) -> 
         params: h.facts.params.clone(),
         allow: h.facts.allow.clone(),
         api: h.facts.api.clone(),
-        found_by: match kind {
-            JobKind::Folder => "wordlist",
-            JobKind::Copies => "old-copy",
-            JobKind::Crawl => "crawl",
-        },
+        found_by: kind.found_by(),
         method: r.request.method.clone(),
         url: r.request.url.clone(),
         status: h.status,
@@ -118,10 +114,14 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, url_shows_words: boo
     drop(stdout);
     if show_header {
         let n = thousands(f.report.tally().words as u64);
+        let names = plural(f.report.tally().words, "name", "names");
         match f.kind {
             JobKind::Folder => println!("{}  ({n} words)", f.url),
-            JobKind::Copies => println!("{}  (old copies of the files found, {n} names)", f.url),
-            JobKind::Crawl => println!("{}  (named by pages found, {n} names)", plain(&f.url)),
+            JobKind::Copies => println!("{}  (old copies of what was found, {names})", f.url),
+            JobKind::Crawl => println!("{}  (named by pages found, {names})", plain(&f.url)),
+            JobKind::Leftover => println!("{}  (leftover files and the names in them, {names})", plain(&f.url)),
+            JobKind::Archive => println!("{}  (seen by the web archive, {names})", plain(&f.url)),
+            JobKind::Listed => println!("{}  (from --url-list, {names})", plain(&f.url)),
         }
     }
     let hits: Vec<_> = f.shown_hits().collect();
@@ -325,7 +325,11 @@ pub fn print_summary(scan: &Scan, run: &Run, totals: &Totals) {
         eprintln!("stopped: {why}");
     }
     for j in &run.not_scanned {
-        let what = if j.kind == JobKind::Copies { "old-copy check not done" } else { "folder not scanned" };
+        let what = match j.kind {
+            JobKind::Folder => "folder not scanned",
+            JobKind::Copies => "old-copy check not done",
+            _ => "named paths not asked for",
+        };
         eprintln!("{what} (the scan stopped first): {}", j.url);
     }
     if scan.args.explain {

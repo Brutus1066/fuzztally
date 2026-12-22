@@ -4,7 +4,7 @@
 
 A web content-discovery fuzzer in Rust. You put a marker word anywhere in a request, it tries every word in your wordlists, and it tells you what happened to **every** word: found, not found, or still unfinished. Nothing is dropped without a message.
 
-It also says what it found: technology, login and upload forms, exposed `.env` or `.git` files, secrets (by kind, never by value) and API endpoints. It can follow what pages and scripts link to, tell you what changed since your last scan, and AI agents can run it through its built-in [MCP server](#for-ai-agents).
+It also says what it found: technology, login and upload forms, exposed `.env` or `.git` files, secrets (by kind, never by value) and API endpoints. It follows what pages and scripts link to, reads the names out of [leftover files](#leftover-files) such as `.DS_Store` and `.git/index`, checks what a [web archive or your own list](#an-archive-or-a-list-of-urls) remembers, and tells you what changed since your last scan. Wordlists are built in, and AI agents can run it through its [MCP server or skill file](#for-ai-agents).
 
 Use it only on sites you own or are allowed to test. It has no way around firewalls, rate limits or logins, and it slows down when a site pushes back.
 
@@ -19,6 +19,16 @@ cargo install fuzztally
 ```
 
 or download a binary from the GitHub releases page: Windows (x64), Linux (x64, a static x64 build that runs on any distribution, arm64) and macOS (Apple silicon, Intel). Each release has a `SHA256SUMS.txt` and build attestations (`gh attestation verify FILE -R Brutus1066/fuzztally`).
+
+## Start here
+
+```
+fuzztally -u https://your-site/TALLY -w @common --crawl                     # a first look
+fuzztally -u https://your-site/TALLY -w @leaks --leftovers --backups        # what should not be public
+fuzztally -u https://your-site/TALLY -w @legacy,@common -e auto --leftovers # an old site
+```
+
+No wordlist to download: names that start with `@` are [built in](#wordlists).
 
 ## Usage
 
@@ -47,7 +57,20 @@ The same checks apply wherever the marker is. With the marker in the method, ran
 
 ### Wordlists
 
-Any text file with one word per line works, such as the lists in [SecLists](https://github.com/danielmiessler/SecLists) or [fuzz.txt](https://github.com/Bo0oM/fuzz.txt). fuzztally ships no lists of its own. Where SecLists is installed (Kali, Parrot, BlackArch, or a copy in `~/SecLists`), give the path inside it:
+Five short lists come with the program. `fuzztally lists` shows them, and `fuzztally lists @leaks` prints one, to read or to save and change.
+
+| | |
+|---|---|
+| `@common` | pages and folders most sites have |
+| `@api` | where APIs live and describe themselves: OpenAPI, GraphQL, WSDL, OData |
+| `@modern` | frameworks and their build output, cloud and container files, `.well-known`, files of AI agents (`.mcp.json`, `CLAUDE.md`, `llms.txt`) |
+| `@legacy` | old code: classic ASP, CGI, FrontPage, ColdFusion, Java servers, Lotus Domino, early PHP and ASP.NET |
+| `@leaks` | settings, keys, shell history, dumps, logs, version control |
+| `@all` | all of them, about 1,300 words |
+
+Several at once: `-w @leaks,@legacy`. They are written for fuzztally, not copied from another collection, and leave out names that do something when asked for (`logout`, `cron`, `actuator/heapdump`). They are for a good first scan; for a long one, a large list finds more.
+
+Any text file with one word per line works, such as the lists in [SecLists](https://github.com/danielmiessler/SecLists) or [fuzz.txt](https://github.com/Bo0oM/fuzz.txt). Where SecLists is installed (Kali, Parrot, BlackArch, or a copy in `~/SecLists`), give the path inside it:
 
 ```
 fuzztally -u https://site.test/TALLY -w Discovery/Web-Content/common.txt
@@ -72,16 +95,20 @@ Other things you can do:
 | | |
 |---|---|
 | `-e php,bak` | also try every word with each extension: `admin`, `admin.php`, `admin.bak` |
+| `-e auto` | the same with the extensions the site gives away by its cookies, headers and links: `jsp`, `do` and `action` for a `JSESSIONID` cookie, `asp` for an `ASPSESSIONID` one. `-e auto,bak` adds your own |
 | `--recursion` | scan inside each folder found, each with its own calibration (`--recursion-depth`, default 2) |
 | `--target-words` | add the words the site names itself: paths in `robots.txt`, its sitemaps and the links on the page scanned |
 | `--crawl` | follow what found pages, scripts, source maps and API descriptions name (see below) |
+| `--leftovers` | look for `.DS_Store`, `.git/index`, `.gitignore`, `.svn` and `CVS` files in every folder found, and ask for the names in them (see below) |
+| `--archive` | ask for the paths a web archive has seen on this host (see below) |
+| `--url-list FILE` | ask for the paths in a file: URLs, a HAR recording or an OpenAPI description (see below) |
 | `--params [FILE]` | after the scan, find which parameter names each page found reacts to (a file of names, or the built-in list) |
 | `--params-in get\|post` | put those names in the query string (default) or a form body |
 | `--params-chunk N`, `--params-max N`, `--params-thorough` | names per request (default 25), the most pages to look at (default 50), and a second pass at 8 names per request on pages where nothing was found |
 | `--raw-path` | send words the URL parser would change (`../x`, `%2e%2e/x`, `a#b`, `a\b`) exactly as written; no proxy, no redirects for those requests |
 | `--options` | ask each hit which methods it allows, with one `OPTIONS` request |
 | `--brief` | print one short, ranked JSON report, made for programs and AI agents |
-| `--backups` | after each folder, look for old copies of every file found: `NAME.bak`, `.old`, `.orig`, `.save`, `.tmp`, `.swp`, `NAME~`, `.NAME.swp`, and `STEM.bak`, `STEM.old` |
+| `--backups` | look for old copies of what is found: 25 names for a file (`NAME.bak`, `NAME~`, `.NAME.swp`, `NAME.txt`, `STEM_old.EXT`, `Copy of NAME` and so on), `NAME.zip`, `NAME.tar.gz` and the like for a folder, and `HOST.zip`, `HOST.sql` for the site |
 | `--request FILE` | send a saved raw request, with the marker anywhere in it (`--scheme http` if the site is not HTTPS) |
 | `-u` (repeated), `--urls-file FILE` | several sites with the same path after the host; each one is scanned with its own calibration |
 | `-w -` | read the wordlist from standard input (`-w -:NAME` for a named list) |
@@ -115,7 +142,7 @@ Words added by `--target-words` are scanned and counted like your own, and kept 
 
 Read from the reply that was already received, so it costs no requests:
 
-- **Tags** such as `login-form`, `upload-form`, `directory-listing`, `stack-trace`, `env-file`, `git-repository`, `database-dump`, `phpinfo`, `api-description`, `source-map`, `auth-required`, and secrets by kind (`private-key`, `aws-key`, `github-token`, `password-in-page` and others). The secret itself is never copied into the output.
+- **Tags** such as `login-form`, `upload-form`, `directory-listing`, `stack-trace`, `env-file`, `git-repository`, `database-dump`, `terraform-state`, `compose-file`, `agent-config` (MCP servers of an AI agent), `password-hashes`, `phpinfo`, `api-description`, `source-map`, `auth-required`, and secrets by kind (`private-key`, `aws-key`, `github-token`, `anthropic-key`, `password-in-page` and others). The secret itself is never copied into the output.
 - **Technology** from the `Server`, `X-Powered-By` and generator fields and from cookie names.
 - **Forms** with their method, action and field names, **parameter names** seen in links, and the **endpoints** of an OpenAPI or Swagger description, in JSON or YAML.
 
@@ -162,6 +189,35 @@ fuzztally -u https://site.test/TALLY -w words.txt --crawl
 - Only the site being scanned is asked. `--crawl-depth` (default 3) limits how many steps it follows, and `--crawl-max` (default 2000) how many paths.
 - It only reads: it needs `GET` or `HEAD`, endpoints an API description lists under other methods are reported but not sent, and paths that look like they sign out or delete (`logout`, `delete` and the like) are not requested. That list is a safety net, not a guarantee: on a site where a plain link changes things, do not crawl with a logged-in cookie.
 
+## Leftover files
+
+```
+fuzztally -u https://your-site/TALLY -w @leaks --leftovers
+```
+
+Some files list the names of the files around them, and sites give them away by mistake. A wordlist can find `.git/index`; it cannot guess `app/config/secret-keys.php`, which is written in it. `--leftovers` looks for these files at the start and in every folder found, reads the names, and asks for each one:
+
+| File | Left by |
+|---|---|
+| `.DS_Store` | the macOS Finder |
+| `.git/index` (versions 2, 3 and 4) | a site deployed with `git pull` or copied with its repository |
+| `.svn/wc.db`, `.svn/entries` | Subversion, from 1.7 on and before |
+| `CVS/Entries` | CVS |
+| `.gitignore`, `.dockerignore`, `.npmignore` | names somebody did not want to share (patterns are skipped) |
+
+A name in a file proves nothing about the site today, so each goes through the same not-found learning and re-checks as a word of your list. Names lead to folders, and folders to more leftover files.
+
+Measured on a copy of this project's own Git checkout, served without directory listings, with the same words: 0.10.0 found 1 of the 67 project files on it, in 1,020 requests with `--crawl --backups --recursion`. `-w @leaks --leftovers` found 66, in 1,176 requests. The one left out is a picture.
+
+Only names are read. fuzztally does not download the repository or rebuild its history. Pictures, fonts and other media are not asked for.
+
+## An archive, or a list of URLs
+
+- `--archive` asks [web.archive.org](https://web.archive.org) which addresses it has seen on the host, and checks which of them still answer. Old sites often keep pages that nothing links to any more. **This tells the archive the host name you are scanning**, and nothing else: no headers, no cookies. A name that only exists inside a network (`wiki.corp`, `10.0.0.5`) is never sent. The archive is slow, a minute is not unusual, and at times it is offline; the scan then goes on without it and says so. `--archive-server URL` asks another server with the same CDX interface.
+- `--url-list FILE` takes what you already have: a list of URLs or paths from another tool, a HAR recording saved from a browser or proxy, or an OpenAPI or Swagger file. The result is the part of the list that is really there, without the soft 404s. URLs of other hosts are left out and counted.
+
+Both work next to the wordlist, and count towards `--crawl-max` (default 2000 paths) together with `--crawl` and `--leftovers`. In reports, `found_by` says where each hit came from: `wordlist`, `old-copy`, `crawl`, `leftover`, `archive` or `url-list`.
+
 ## For AI agents
 
 `--brief` prints one line of JSON: findings ranked by priority, pages that answer the same listed once, endpoints from API descriptions, whether every word got an answer, and what was left if not.
@@ -175,6 +231,12 @@ When words are left over it also says **why** and **what to do next**:
 
 The same fields are in `-o` JSON under `summary` (`unfinished_causes`, `withdrawn`, `calibration`, `suggested_next`). None of this changes what is sent to the site.
 
+`fuzztally skill` prints a skill file (`SKILL.md`) for agents that work in a shell. It teaches which scan fits which question, how to read the report, and to ask before scanning a site the user has not cleared. For Claude Code:
+
+```
+mkdir -p ~/.claude/skills/fuzztally && fuzztally skill > ~/.claude/skills/fuzztally/SKILL.md
+```
+
 `fuzztally mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with one tool, `scan`. It can only scan the sites you name when you start it.
 
 In a client that reads a JSON configuration:
@@ -185,7 +247,7 @@ In a client that reads a JSON configuration:
 
 A client with an "add server" command takes the same command line: `fuzztally mcp --allow https://staging.example.com`.
 
-`--allow` can be repeated; scheme, host and port must match. `--wordlists DIR` lets the agent name lists in one folder, `--max-time` (default 10m) and `--rate` put a ceiling on every scan. The agent cannot set the `Host` header, follow redirects off the site, use a proxy or read other files. Text in the results comes from the scanned site, so an agent should treat it as data, not as instructions.
+`--allow` can be repeated; scheme, host and port must match. The agent can send its own words or name a built-in list. `--wordlists DIR` lets it name lists in one folder too, `--max-time` (default 10m) and `--rate` put a ceiling on every scan. The agent cannot set the `Host` header, follow redirects off the site, use a proxy or read other files. Text in the results comes from the scanned site, so an agent should treat it as data, not as instructions.
 
 ## Finding parameters
 
@@ -205,7 +267,7 @@ Found names are listed under the hits, and are in `-o` JSON as `found_params` an
 ## How it decides
 
 1. **Learn what "not found" looks like.** Before the scan, it sends random words shaped like yours (same extension and trailing slash, in several lengths) and keeps what comes back.
-2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, so a page that says "no such file 'xyz' at 14:03:22" still matches.
+2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, also where the page cuts a long word short (`performance-da...`), so a page that says "no such file 'xyz' at 14:03:22" still matches.
 3. **Ask again, and once more later.** Every hit is requested again, next to a random word of the same shape in the same folder (`api/users` next to `api/x7k2...`, because parts of a site often have their own "not found"), and a third time after its batch has passed the check in step 4. A reply that changes between the requests is never reported as found.
 4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch. If the scan is stopped before that check, hits of the batch are marked as not fully confirmed, and words that got a page nobody has checked yet stay unfinished.
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
@@ -216,7 +278,7 @@ Found names are listed under the hits, and are in `-o` JSON as `found_params` an
 
 ## How it compares
 
-I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each, counting only hits inside the folder under test. The fuzztally column was run again with 0.10.0; the other tools' columns were measured with fuzztally 0.6.0. The cell is "runs where the tool reported exactly the real pages".
+I wrote a test server with ten situations where content-discovery tools go wrong, with the real pages known in advance. Each tool got the same wordlist (37 words, or 5,002 for the speed run) and 20 threads, everything else at its defaults, and a freshly started server. Five runs each, counting only hits inside the folder under test. The fuzztally column was run again with 1.0.0; the other tools' columns were measured with fuzztally 0.6.0. The cell is "runs where the tool reported exactly the real pages".
 
 | Scenario | fuzztally | ffuf 2.3.0 | ffuf -ac | feroxbuster 2.14.0 |
 |---|---|---|---|---|
@@ -230,7 +292,7 @@ I wrote a test server with ten situations where content-discovery tools go wrong
 | block page (200) mid-scan | 5/5 | 0/5 (up to 6 false hits) | 0/5 (up to 10 false hits) | 0/5 (up to 10 false hits) |
 | folder redirect, no recursion | 5/5 | 5/5 | 5/5 | 5/5 |
 
-Speed run, 5,002 words against a plain site (median of 5, all four tools in one session, with fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so new releases are timed against the one before: 0.10.0 and 0.9.0, alternating on Debian, twelve runs each, both had a median of 0.37 s.
+Speed run, 5,002 words against a plain site (median of 5, all four tools in one session, with fuzztally 0.1.0): fuzztally 2.0 s, ffuf (default) 2.8 s, ffuf -ac 2.9 s, feroxbuster 2.0 s. Timings only compare within one session, so new releases are timed against the one before: 1.0.0 and 0.10.0, alternating on Debian, twelve runs each, had a median of 0.40 s each.
 
 What this does and does not show:
 
@@ -246,10 +308,13 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 
 - `--target-words` adds words from the start page, `robots.txt` and the sitemaps once, before the scan. To follow pages and scripts found during the scan, use `--crawl`.
 - `--crawl` reads paths written as text. A path a script builds from pieces at run time is missed, and it does not run JavaScript.
-- `--recursion` and `--crawl` need the marker at the very end of the URL, and `--backups` needs it in the path; all work with one wordlist.
+- `--recursion`, `--crawl`, `--leftovers`, `--archive` and `--url-list` need the marker at the very end of the URL, and `--backups` needs it in the path; all work with one wordlist.
 - There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
 - On a terminal a hit is also printed as soon as its batch has been asked again and passed the drift check (a `hit` line on standard error), so a long scan shows what it has found while it runs. The table at the end of each folder is the answer: a hit that a page learned later explains, or that differs when asked again, is withdrawn with a `withdrawn` line, and the table leaves it out. Hits the filters hide are not announced. Nothing is printed this way when the output is redirected, with `-q`, or with `--no-live`. When the word is not part of the URL (it is in the body or a header), the line ends with the word in square brackets, so hits on the same URL can be told apart.
-- A not-found page that cuts long words short in what it echoes (for example to their first six letters) can still produce a few false hits on long words; no fix for that is in this version.
+- A not-found page that shows only the start of a long word, with no dots behind it, is recognised when it shows at least 16 characters. A shorter piece without dots can still make a long word look found.
+- `--backups` asks up to 25 names for each file found, so on a site with many hits it is most of the requests. The summary says how many.
+- The Subversion reader was tested with a database made by SQLite to Subversion's own table layout, and the `.DS_Store` reader with files written by a Python library, not with files from a live site. The Git reader was tested with indexes written by Git.
+- IIS short names (`PROGRA~1`) are not used: there was no real IIS server to test against.
 - On Debian 13 the packaged Rust (1.85) is older than the 1.89 this needs: install it with rustup.
 - Several targets must have the same path after the host. `--rate` and `--delay` apply to the whole run, one target after another, not to each target separately.
 - Paths are sent through a standard URL parser, so path-traversal words such as `../` or `%2e%2e/` cannot be sent as written. Without `--raw-path` they are named and left out, never sent changed. With `--raw-path` they go through a small sender of our own that writes the path into the request line as given: HTTP/1.1, one connection per request, no compression, no proxy (`--raw-path` with `--proxy` is refused) and no redirect following; HTTPS uses the system's trusted certificates, or any with `-k`. Only the requests that need it use that sender. Use it only on sites you may test.

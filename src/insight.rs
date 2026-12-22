@@ -49,6 +49,8 @@ pub struct Facts {
     pub params: Vec<String>,
     /// Same-site URLs the page names, without query or fragment.
     pub links: Vec<String>,
+    /// URLs of the files a leftover file names (see `leftover`).
+    pub leftover: Vec<String>,
     /// Endpoints of an OpenAPI or Swagger description.
     pub api: Vec<Endpoint>,
     /// Methods an OPTIONS request listed (only with --options).
@@ -74,6 +76,8 @@ static STRINGS: LazyLock<Regex> = LazyLock::new(|| re(r#""((?:[^"\\\r\n]|\\.)*)"
 static TEMPLATE_PART: LazyLock<Regex> = LazyLock::new(|| re(r"\$\{[^}]*\}|\{[^{}/]*\}"));
 static PATHISH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:/|\./|api/|v[0-9]+/)[A-Za-z0-9_.~%@!$&()+,;=:\-/]+(?:\?[^\s]*)?$"));
 static SOURCE_MAP: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*//[#@]\s*sourceMappingURL=(\S+)\s*$"));
+static COMPOSE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s+(?:image|build):"));
+static URL_PATTERN: LazyLock<Regex> = LazyLock::new(|| re(r"<url-pattern>\s*(/[^<*\s]+)\s*</url-pattern>"));
 static ENV_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z][A-Z0-9_]{2,}=.*$"));
 static ENV_SECRET: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?m)^(?:export )?[A-Z0-9_]*(?:KEY|SECRET|PASS|TOKEN|DATABASE_URL|DB_)[A-Z0-9_]*=.+$"));
@@ -102,6 +106,12 @@ static SECRETS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("google-api-key", re(r"\bAIza[0-9A-Za-z_\-]{35}")),
         ("github-token", re(r"\bgh[pousr]_[A-Za-z0-9]{36}")),
         ("stripe-secret-key", re(r"\bsk_live_[A-Za-z0-9]{20,}")),
+        ("anthropic-key", re(r"\bsk-ant-[A-Za-z0-9_\-]{24,}")),
+        ("openai-key", re(r"\bsk-(?:proj|svcacct)-[A-Za-z0-9_\-]{24,}")),
+        ("gitlab-token", re(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
+        ("npm-token", re(r"\bnpm_[A-Za-z0-9]{36}")),
+        ("password-hashes", re(r"(?m)^[^\s:<>]{1,64}:(?:\$apr1\$|\$2[aby]\$|\$[156]\$|\{SHA\})[A-Za-z0-9./+=$]{10,}")),
+        ("password-hashes", re(r"(?m)^# -FrontPage-\s*$")),
         ("slack-token", re(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
         ("jwt", re(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
         ("password-in-page", re(r#"(?i)(?:db_password|passwd|password|secret_key)['"]?\s*(?:=|=>|:)\s*['"][^'"\s<>{}]{4,}['"]"#)),
@@ -129,6 +139,10 @@ const MARKS: &[(&str, &str)] = &[
     ("database-dump", "-- mysql dump"),
     ("database-dump", "-- postgresql database dump"),
     ("database-dump", "-- mariadb dump"),
+    ("debug-page", "<h1>application trace</h1>"),
+    ("debug-page", "error log for <span id=\"applicationname\""),
+    ("directory-listing", "<h1>directory listing for "),
+    ("frontpage", "vti_encoding:sr|"),
     ("api-docs", "swagger-ui"),
     ("api-docs", "<redoc "),
     ("graphql", "graphiql"),
@@ -143,6 +157,14 @@ const HIGH: &[&str] = &[
     "github-token",
     "stripe-secret-key",
     "slack-token",
+    "anthropic-key",
+    "openai-key",
+    "gitlab-token",
+    "npm-token",
+    "password-hashes",
+    "terraform-state",
+    "svn-repository",
+    "cvs-repository",
     "password-in-page",
     "env-file",
     "git-repository",
@@ -155,6 +177,10 @@ const HIGH: &[&str] = &[
 ];
 const MEDIUM: &[&str] = &[
     "jwt",
+    "ds-store",
+    "agent-config",
+    "compose-file",
+    "actuator",
     "stack-trace",
     "debug-page",
     "server-status",
@@ -246,6 +272,11 @@ fn path_strings(text: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// A path with its `{name}` parts filled in, so that it can be asked for.
+pub fn filled(path: &str) -> String {
+    TEMPLATE_PART.replace_all(path, "1").into_owned()
+}
+
 /// Query parameter names in a link.
 fn query_names(link: &str) -> impl Iterator<Item = &str> {
     let q = link.split_once('?').map_or("", |(_, q)| q);
@@ -320,6 +351,10 @@ fn links(url: &str, kind: &str, body: &str, api: &[Endpoint]) -> (Vec<String>, B
         raw.extend(path_strings(body));
     } else if kind.contains("xml") {
         raw.extend(crate::harvest::sitemap_locs(body));
+        // a Java application's web.xml lists its addresses, from the folder above WEB-INF
+        if let Some(app) = url.strip_suffix("WEB-INF/web.xml") {
+            raw.extend(URL_PATTERN.captures_iter(body).map(|c| format!("{app}{}", c[1].trim_start_matches('/'))));
+        }
     } else if kind.contains("javascript") || kind.contains("json") || kind.starts_with("text/") || kind.is_empty() {
         raw.extend(path_strings(body));
     }
@@ -338,7 +373,7 @@ fn links(url: &str, kind: &str, body: &str, api: &[Endpoint]) -> (Vec<String>, B
     }
     // an API description: only what can be read with GET is worth asking for
     for e in api.iter().filter(|e| e.method == "GET") {
-        raw.push(TEMPLATE_PART.replace_all(&e.path, "1").into_owned());
+        raw.push(filled(&e.path));
     }
     let mut params = BTreeSet::new();
     let mut out = Vec::new();
@@ -407,7 +442,19 @@ pub fn read(url: &str, status: u16, content_type: &str, meta: &Meta, body: &str)
     if !kind.contains("html") && ENV_LINE.find_iter(body).take(2).count() == 2 && ENV_SECRET.is_match(body) {
         tags.insert("env-file");
     }
-    if body.starts_with("SQLite format 3") {
+    if body.contains("\"terraform_version\"") && body.contains("\"lineage\"") {
+        tags.insert("terraform-state");
+    }
+    if body.contains("\"mcpServers\"") {
+        tags.insert("agent-config");
+    }
+    if !kind.contains("html") && COMPOSE.is_match(body) && body.lines().any(|l| l.trim_end() == "services:") {
+        tags.insert("compose-file");
+    }
+    if kind.contains("json") && body.contains("\"_links\"") && body.contains("/actuator") {
+        tags.insert("actuator");
+    }
+    if body.starts_with("SQLite format 3") || body.starts_with("\0\u{1}\0\0Standard Jet DB") {
         tags.insert("database-file");
     }
     if body.starts_with("PK\u{3}\u{4}") || kind == "application/zip" || kind == "application/gzip" || kind == "application/x-tar" {
@@ -449,6 +496,7 @@ pub fn read(url: &str, status: u16, content_type: &str, meta: &Meta, body: &str)
         forms,
         params: params.into_iter().collect(),
         links,
+        leftover: vec![],
         api,
         allow: vec![],
     }
@@ -479,6 +527,31 @@ mod tests {
         assert_eq!(priority(200, &f), 3);
         // escaped in a page that only talks about PHP: not source
         assert!(html("<pre>&lt;?php echo 1; ?&gt;</pre>").tags.is_empty());
+    }
+
+    #[test]
+    fn files_of_agents_clouds_and_old_servers() {
+        for (url, body, tag, level) in [
+            ("https://h.test/.mcp.json", r#"{"mcpServers":{"db":{"command":"x"}}}"#, "agent-config", 2),
+            ("https://h.test/terraform.tfstate", r#"{"version":4,"terraform_version":"1.9.0","lineage":"a"}"#, "terraform-state", 3),
+            ("https://h.test/compose.yml", "services:\n  web:\n    image: nginx\n", "compose-file", 2),
+            ("https://h.test/.htpasswd", "admin:$apr1$abcdefgh$0123456789abcdefABCDEF\n", "password-hashes", 3),
+            ("https://h.test/_vti_pvt/service.pwd", "# -FrontPage-\nweb:x\n", "password-hashes", 3),
+            ("https://h.test/db.mdb", "\0\u{1}\0\0Standard Jet DB\0", "database-file", 3),
+            ("https://h.test/a.js", "key='sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAA'", "anthropic-key", 3),
+        ] {
+            let f = text(url, body);
+            assert_eq!(f.tags, vec![tag], "{url}");
+            assert_eq!(priority(200, &f), level, "{url}");
+        }
+        assert!(text("https://h.test/a.txt", "services:\nour image: none\n").tags.is_empty());
+    }
+
+    #[test]
+    fn a_java_descriptor_names_its_addresses() {
+        let xml = "<web-app><servlet-mapping><url-pattern>/admin/report</url-pattern></servlet-mapping><servlet-mapping><url-pattern>*.do</url-pattern></servlet-mapping></web-app>";
+        let f = read("https://h.test/shop/WEB-INF/web.xml", 200, "application/xml", &Meta::default(), xml);
+        assert_eq!(f.links, vec!["https://h.test/shop/admin/report"]);
     }
 
     #[test]

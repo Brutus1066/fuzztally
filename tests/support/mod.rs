@@ -200,11 +200,11 @@ struct Reply {
     status: u16,
     content_type: &'static str,
     extra: Vec<(&'static str, String)>,
-    body: String,
+    body: Vec<u8>,
 }
 
 fn reply(status: u16, content_type: &'static str, body: String) -> Reply {
-    Reply { status, content_type, extra: vec![], body }
+    Reply { status, content_type, extra: vec![], body: body.into_bytes() }
 }
 
 fn cf_challenge(marked: bool) -> Reply {
@@ -298,8 +298,8 @@ fn handle<S: Read + Write>(mut stream: S, st: &State) {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
     out.push_str("\r\n");
-    out.push_str(&r.body);
     let _ = stream.write_all(out.as_bytes());
+    let _ = stream.write_all(&r.body);
     let _ = stream.flush();
 }
 
@@ -364,6 +364,31 @@ fn cr_page(rest: &str, st: &State) -> Reply {
         "v2/orders/1" => json(r#"{"order":1,"total":"9.99","lines":[1,2,3]}"#),
         ".env" => reply(200, "text/plain", "APP_ENV=prod\nDB_PASSWORD=s3cretvalue\n".into()),
         _ => html(&format!("<title>Oops</title>\n<p>No page called {rest} here.</p>\n")),
+    }
+}
+
+fn file(bytes: &[u8]) -> Reply {
+    Reply { status: 200, content_type: "application/octet-stream", extra: vec![], body: bytes.to_vec() }
+}
+
+/// 1.0: a site with leftover files. Its `.DS_Store` names two folders; one of them holds a
+/// Git index, the other a CVS list. Unknown names answer 200, also those the files name but
+/// that are gone. `/left/plain/` has none and says 404.
+fn left_page(rest: &str) -> Reply {
+    let page = |t: &str| reply(200, "text/html", format!("<title>{t}</title>\nreal page {t}\n"));
+    match rest {
+        "" => page("Welcome"),
+        ".DS_Store" => file(include_bytes!("../fixtures/ds_store")),
+        "backup-2019" => redirect("/left/backup-2019/"),
+        "backup-2019/" => page("Backup"),
+        "backup-2019/.git/index" => file(include_bytes!("../fixtures/git_index_v4")),
+        "backup-2019/app/config/secret-keys.php" => page("Keys"),
+        "backup-2019/public/old/report%201.txt" => page("Report"),
+        "Old%20Site" => redirect("/left/Old%20Site/"),
+        "Old%20Site/" => page("Old"),
+        "Old%20Site/CVS/Entries" => reply(200, "text/plain", "/legacy.asp/1.1/Tue Mar  4 10:11:12 2003//\nD\n".into()),
+        "Old%20Site/legacy.asp" => page("Legacy"),
+        r => reply(200, "text/html", format!("<title>Oops</title>\n<p>No page called {r} here.</p>\n")),
     }
 }
 
@@ -436,6 +461,69 @@ fn route(req: &Req, st: &State) -> Option<Reply> {
             r
         } else {
             reply(200, "text/plain", "there now\n".into())
+        });
+    }
+
+    if let Some(rest) = path.strip_prefix("/left/") {
+        return Some(left_page(rest));
+    }
+
+    // 1.0: not-found pages that cut long words short, with dots and without.
+    for (folder, most, dots) in [("/cut/", 12, "..."), ("/cuthard/", 20, "")] {
+        if let Some(rest) = path.strip_prefix(folder) {
+            if rest == "performance-dashboard" {
+                return Some(reply(200, "text/html", "<title>Performance</title>\ngraphs of the week\n".into()));
+            }
+            let shown = if rest.len() > most { format!("{}{dots}", &rest[..most]) } else { rest.to_string() };
+            return Some(reply(200, "text/html", format!("<title>{shown}</title>\n<p>We have no page {shown} on this site.</p>\n")));
+        }
+    }
+
+    // 1.0: a PHP site that says so only in a header.
+    if let Some(rest) = path.strip_prefix("/auto/") {
+        let mut r = match rest {
+            "" => reply(200, "text/html", "<title>Shop</title>\n".into()),
+            "login.php" => reply(200, "text/html", "<title>Sign in</title>\n".into()),
+            _ => reply(404, "text/plain", "not found\n".into()),
+        };
+        r.extra.push(("X-Powered-By", "PHP/7.4".into()));
+        return Some(r);
+    }
+
+    // 1.0: a web archive's index, and what is left of the pages it knows.
+    if path == "/cdx/search/cdx" {
+        // offline at first, as the real one often is
+        if st.flaky_seen.lock().unwrap().insert(path.to_string(), 1).is_none() {
+            return Some(reply(503, "text/html", "<title>Temporarily Offline</title>\n".into()));
+        }
+        return Some(if has_param(req.query, "url").as_deref() == Some("127.0.0.1") && req.cookie.is_empty() {
+            reply(
+                200,
+                "text/plain",
+                "http://127.0.0.1:80/arch/2009/promo.asp?id=7\nhttps://127.0.0.1/arch/gone\nhttp://other.test/arch/x\n".into(),
+            )
+        } else {
+            reply(400, "text/plain", "bad question\n".into())
+        });
+    }
+    if let Some(rest) = path.strip_prefix("/arch/") {
+        return Some(match rest {
+            "2009/promo.asp" => reply(200, "text/html", "<title>Promo</title>\nstill here\n".into()),
+            r => reply(200, "text/html", format!("<title>Oops</title>\n<p>No page called {r} here.</p>\n")),
+        });
+    }
+
+    // 1.0: old copies of what only a link names, and of a folder.
+    if let Some(rest) = path.strip_prefix("/bc/") {
+        return Some(match rest {
+            "" => reply(200, "text/html", "<title>Start</title>\n<a href=\"/bc/app.php\">app</a>\n<a href=\"/bc/docs/\">docs</a>\n".into()),
+            "index.html" => reply(200, "text/html", "<title>Index</title>\n".into()),
+            "index.html.bak" => reply(200, "text/plain", "an old index\n".into()),
+            "app.php" => reply(200, "text/html", "<title>App</title>\n".into()),
+            "app_old.php" => reply(200, "text/html", "<title>App of last year</title>\n".into()),
+            "docs/" => reply(200, "text/html", "<title>Docs</title>\n".into()),
+            "docs.zip" => reply(200, "application/zip", "PK\u{3}\u{4} packed\n".into()),
+            _ => reply(404, "text/plain", "not found\n".into()),
         });
     }
 
