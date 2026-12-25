@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.1.0
+
+A review of the whole program, by reading, by broken and hostile input, and by scanning test sites with known pages. Each fix has a test that failed before it.
+
+Pages missed, or found that are not there:
+
+- Page titles are shown as the page has them. Before, the word that was tried came out garbled and every number as 0 (`phpMyAdmin 0.0.0`), and title filters did not match. `--compare` still leaves numbers and the word out, also against reports of 1.0.0. JSON has the form used for comparing as `title_pattern` when it differs.
+- Sites that show the word percent-encoded (`/login?next=%2Fadmin`), in capitals, in lower case, without its extension or without the last slash stopped the scan with "not-found page changed", or gave false hits.
+- A block page that was up while the scan learned the not-found pages, and then passed, could hide real pages without a word.
+- A small page of its own inside a large shared layout was taken for the not-found page.
+- Extensions of 6 to 10 letters (`web.config`, `db.sqlite`) that a server refuses for every name were reported as found.
+- One very long word, or one kind of name the server never answers, could leave a whole batch unfinished or stop the scan, and every resume with it.
+- `--recursion`, `--backups` and `--leftovers` skipped folders behind a relative or percent-encoded redirect.
+- `--mode pitchfork` removed repeated words from each list on its own, which paired all later words wrongly.
+- `-d` without a `Content-Type` sent none, so many servers did not read the form. It is now sent as a form, or as JSON.
+- Wordlists and URL lists in UTF-16, as PowerShell 5 writes them, were read as nonsense. Words that are not UTF-8 are named.
+- `--raw-path` sent a word that ends in a space without it, and left out the login of `https://user:pass@host`.
+
+Results lost:
+
+- `| head -1`, or any reader that left early, ended the scan without its result and resume files.
+- `--resume` with the same `-o` replaced the hits of the first part. The rest now goes to `hits-2.json`.
+- `--target-words` with two lists, or with a word that cannot be sent, could not be resumed.
+- `--brief` listed pages of the same size as one, and lost the parameters found on the others. Unfinished `--params` names are now in `--brief` and JSON, and such a scan is not called complete.
+- Unfinished words in a body or a header were listed without the word.
+- `-o` on the wordlist itself replaced it, and a missing output folder was noticed only after the scan. Both are now said before it starts.
+- A hit seen once before a stop, without any check, is now unfinished instead of found.
+
+Hostile or unusual sites:
+
+- A page of deeply nested lists that looked like an API description crashed the program, and one with YAML aliases could fill the memory. So could a made-up `.DS_Store` or `wc.db`.
+- Control, bidirectional and invisible characters from a site no longer reach the terminal, CSV or Markdown. More CSV cells are protected from being read as formulas, and Markdown shows links and HTML from a title as text.
+- API descriptions with an emoji written as `\ud83d\ude00` were not read. `--url-list` cut long API paths and left out endpoints after the 500th.
+- `.git/index` files with SHA-256 ids or more than 5,000 files, and Subversion databases with small pages, are read in full.
+- Sitemaps with CDATA, links with the default port, `.gitignore` files with a byte order mark and cookies without a value are read. A dead sitemap index costs at most 10 requests.
+- `--archive` could send a private host name written with a final dot, or with `--archive-server https://web.archive.org/`.
+
+MCP server:
+
+- A word could become the `Host` header through a marker in a header name.
+- A line that is not UTF-8 ended the server, a cancellation right after the call was missed, and the limit of 20,000 words did not hold together with a list.
+
+And:
+
+- `--max-time` now covers `--params`, and a stop no longer waits out `--delay`.
+- Very small `--rate` and very large `--max-time` or `--threads` values crashed. `--rate` starts at 0.001.
+- `--format` without `-o`, `--recursion-status` without `--recursion` and `--params-thorough` without `--params` are errors instead of being ignored.
+- `password-in-page` no longer fires on labels (`"password": "Password"`), `possible-webshell` needs a form, `login-form` no longer takes `data-type="password"` for a field, and `phpinfo` knows the title of current PHP.
+- `--dry-run --raw-path` shows the paths as they are sent.
+- Resume files of 1.0.0 still work, except for scans with `-d` and no `Content-Type`.
+
 ## 1.0.0
 
 Finds names no wordlist has, and needs no wordlist to start.

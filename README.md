@@ -88,6 +88,10 @@ fuzztally -u https://site.test/PATH.EXT -w names.txt:PATH -w exts.txt:EXT       
 fuzztally -u https://site.test/PATH.EXT -w names.txt:PATH -w exts.txt:EXT --mode pitchfork
 ```
 
+`pitchfork` reads the lists side by side, line by line, so repeated words stay in. Lists can be UTF-8 or, as PowerShell 5 writes them, UTF-16.
+
+With `-d` and no `Content-Type` of your own, the body is sent as a form, or as JSON if it starts with `{` or `[`.
+
 It does not use `FUZZ`. That word is ffuf's, and real URLs can contain it. If you want it anyway: `--marker FUZZ`. If the marker is nowhere in the request, or two lists share a name, fuzztally stops before sending anything. `--dry-run` shows the requests it would send.
 
 Other things you can do:
@@ -134,7 +138,7 @@ Other things you can do:
 
 Filter fields: `status`, `size`, `words`, `lines`, `time` (milliseconds the reply took), `type`, `title`, `redirect`, `body`, `word`, and `header.NAME` for any reply header. A header that is not there is empty, so `--match 'header.x-frame-options = ""'` finds pages without one. Operators: `= != < <= > >=`, and `~ !~` for a regular expression. Combine with `and`, `or`, `not` and brackets; `not` binds tightest, then `and`, then `or`. Hidden hits are still counted, and the summary says how many.
 
-Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished, `3` with `--compare` only: every word was answered and something is new, changed or gone. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped. If that file already holds what is left of a different scan, it is kept and the new one goes to `fuzztally-2.resume`.
+Exit codes: `0` every word was answered, `1` an error (bad flags, unreadable wordlist, a file that could not be written), `2` some words are unfinished, `3` with `--compare` only: every word was answered and something is new, changed or gone. In the case of `2` the unfinished words are listed and saved to `fuzztally.resume`, with every folder and old-copy check that was not finished, so `--resume` picks up exactly where the scan stopped. If the file named with `-o` exists by then, it holds the hits of the first part, so the rest goes to a second one (`hits-2.json`). If that file already holds what is left of a different scan, it is kept and the new one goes to `fuzztally-2.resume`.
 
 Words added by `--target-words` are scanned and counted like your own, and kept in the resume file, so a resumed scan uses the same words. Old-copy names are counted too, and the summary says how many there were. Proxy settings in the environment (`HTTP_PROXY` and the like) are not used: requests go where the URL says, or through `-x`.
 
@@ -157,7 +161,7 @@ fuzztally -u https://your-site/TALLY -w words.txt -o monday.json
 fuzztally -u https://your-site/TALLY -w words.txt --compare monday.json -o tuesday.json
 ```
 
-After the hits it lists what is **new**, what **changed** (status, redirect, title, tags, or a size difference of more than 32 bytes and 5%), and what is **gone**. "Gone" means this scan asked and got the site's not-found answer. A page that could not be asked (a timeout, a block, the time limit), is no longer in your wordlist, or is hidden by your filters is listed as **unknown**, with the reason, so an outage does not read as pages being removed. It reports what the site answered, though: if every address now gets one page (a new login wall, or a block page served to the whole scan), fuzztally learns that page as not-found and the old hits show as gone. Look at why before acting on a long list. The same lists are in `-o` JSON and `--brief` as `compare`.
+After the hits it lists what is **new**, what **changed** (status, redirect, title, tags, or a size difference of more than 32 bytes and 5%), and what is **gone**. "Gone" means this scan asked and got the site's not-found answer. A page that could not be asked (a timeout, a block, the time limit), is no longer in your wordlist, or is hidden by your filters is listed as **unknown**, with the reason, so an outage does not read as pages being removed. If the earlier scan was unfinished or had hidden hits, a note says that a "new" page may have been there then. It reports what the site answered, though: if every address now gets one page (a new login wall, or a block page served to the whole scan), fuzztally learns that page as not-found and the old hits show as gone. Look at why before acting on a long list. The same lists are in `-o` JSON and `--brief` as `compare`.
 
 In a scheduled job, exit code `3` means something changed and `2` means the scan is unfinished. `--compare base.json -o base.json` keeps one file up to date; it is left as it was when the scan is unfinished.
 
@@ -173,7 +177,7 @@ Each hit is tagged by what it is. Three tags tell you the site is giving away or
 
 - `php-source`: a reply contains raw `<?php`, so PHP code came back as text instead of running. This is high priority.
 - `node-source`: a reply shows two or more signs of server-side Node code (`require('express')`, `app.listen(`, `process.env.` and the like). Medium priority, since client bundles can show one.
-- `possible-webshell`: the page names itself like a well-known web shell. High priority: if it is on your site, someone else is already using it, so check how it got there.
+- `possible-webshell`: the page has the name of a well-known web shell and a form. High priority: if it is on your site, someone else is already using it, so check how it got there.
 
 fuzztally only reports what a request returns. It cannot see a shell that has a name nobody guesses, or one that answers only to a secret; for that, compare the site's files with a clean copy.
 Only use it on sites you own or may test.
@@ -267,9 +271,10 @@ Found names are listed under the hits, and are in `-o` JSON as `found_params` an
 ## How it decides
 
 1. **Learn what "not found" looks like.** Before the scan, it sends random words shaped like yours (same extension and trailing slash, in several lengths) and keeps what comes back.
-2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, also where the page cuts a long word short (`performance-da...`), so a page that says "no such file 'xyz' at 14:03:22" still matches.
+2. **Compare the whole page, not one number.** A reply counts as not-found only if status, content type, title and redirect all match a learned page, and its size, word count, line count and a similarity hash are close. Where the not-found page is always the same size, "close" is at most 80 characters, so a small page in a large layout is still seen. Before comparing, the word that was sent, numbers, dates, ids and tokens are removed, also in capitals, percent-encoded (`next=%2Fadmin`) or cut short (`performance-da...`), so a page that says "no such file 'xyz' at 14:03:22" still matches.
 3. **Ask again, and once more later.** Every hit is requested again, next to a random word of the same shape in the same folder (`api/users` next to `api/x7k2...`, because parts of a site often have their own "not found"), and a third time after its batch has passed the check in step 4. A reply that changes between the requests is never reported as found.
 4. **Watch for the target changing.** After each batch, a random word must still get the normal not-found page. If it does not (a block page, a rate limit), fuzztally slows down, waits for the site to settle, and redoes the batch. If the scan is stopped before that check, hits of the batch are marked as not fully confirmed, and words that got a page nobody has checked yet stay unfinished.
+   When more than one not-found page was learned before the scan, each is asked for once more at the end. If one is gone, it was a passing page, and the words it explained are asked again.
 5. **Account for every word.** Failed requests are retried with backoff. Words that stay unanswered or unstable are listed, counted, and kept for `--resume`.
 
 429 and 503 replies slow the scan down and honour `Retry-After` (or `RateLimit-Reset`), up to a minute at a time. If a site refuses 50 requests in a row, fuzztally stops and says so.
@@ -312,6 +317,8 @@ Run it yourself: `cargo build --release --example ground_truth && cargo build --
 - There is no login handling. Pass cookies with `-b`, tokens with `-H`, or a whole logged-in request with `--request`.
 - On a terminal a hit is also printed as soon as its batch has been asked again and passed the drift check (a `hit` line on standard error), so a long scan shows what it has found while it runs. The table at the end of each folder is the answer: a hit that a page learned later explains, or that differs when asked again, is withdrawn with a `withdrawn` line, and the table leaves it out. Hits the filters hide are not announced. Nothing is printed this way when the output is redirected, with `-q`, or with `--no-live`. When the word is not part of the URL (it is in the body or a header), the line ends with the word in square brackets, so hits on the same URL can be told apart.
 - A not-found page that shows only the start of a long word, with no dots behind it, is recognised when it shows at least 16 characters. A shorter piece without dots can still make a long word look found.
+- A block page that is there from the first request to the last, or that is active when a scan is started or resumed and still there at the end, looks like the site's own not-found page. Pages behind it are then counted as not found. `--explain` shows what was learned.
+- On a site whose not-found page varies in size, a page that differs from it by less than 3% in size and has the same title and status is taken for it.
 - `--backups` asks up to 25 names for each file found, so on a site with many hits it is most of the requests. The summary says how many.
 - The Subversion reader was tested with a database made by SQLite to Subversion's own table layout, and the `.DS_Store` reader with files written by a Python library, not with files from a live site. The Git reader was tested with indexes written by Git.
 - IIS short names (`PROGRA~1`) are not used: there was no real IIS server to test against.
