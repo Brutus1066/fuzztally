@@ -36,6 +36,8 @@ pub struct Record {
     pub lines: usize,
     pub content_type: String,
     pub title: Option<String>,
+    /// The title without the word, numbers and ids, for `--compare` and for listing equal pages once.
+    pub title_pattern: Option<String>,
     pub redirect: Option<String>,
     pub confirmed: bool,
     /// Milliseconds the first reply took.
@@ -230,6 +232,9 @@ fn record_json(r: &Record) -> serde_json::Value {
     if !r.input.is_empty() {
         doc["input"] = json!(r.input);
     }
+    if r.title_pattern != r.title {
+        doc["title_pattern"] = json!(r.title_pattern);
+    }
     doc
 }
 
@@ -357,6 +362,7 @@ mod tests {
             lines: 3,
             content_type: "text/html".into(),
             title: Some(title.into()),
+            title_pattern: Some(title.into()),
             redirect: None,
             confirmed: true,
             time_ms: 42,

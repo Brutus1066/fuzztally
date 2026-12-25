@@ -34,7 +34,7 @@ fn same_page(a: &Record, b: &Record) -> bool {
         && a.status == b.status
         && a.size == b.size
         && a.content_type == b.content_type
-        && a.title == b.title
+        && a.title_pattern == b.title_pattern
         && a.redirect == b.redirect
         && a.tags == b.tags
         && a.forms == b.forms

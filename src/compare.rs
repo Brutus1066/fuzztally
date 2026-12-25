@@ -4,6 +4,7 @@
 //! answer. One that could not be asked, was not asked or is hidden by a filter is listed
 //! as unknown, so a timeout never reads as a page that was taken down.
 
+use crate::normalize::readable;
 use crate::output::Record;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ struct Old {
     status: u16,
     size: usize,
     title: Option<String>,
+    title_pattern: Option<String>,
     redirect: Option<String>,
     tags: Vec<String>,
 }
@@ -74,7 +76,9 @@ pub fn parse(text: &str, needs_input: bool) -> Result<Baseline, String> {
             key: Key { method, url, input },
             status: status as u16,
             size: r["size"].as_u64().unwrap_or(0) as usize,
-            title: text("title"),
+            title: text("title").map(|t| readable(&t)),
+            // written only when it is not the title itself; before 1.1.0 the title was the pattern
+            title_pattern: if r.get("title_pattern").is_some() { text("title_pattern") } else { text("title") },
             redirect: text("redirect"),
             tags: strings("tags"),
         });
@@ -121,7 +125,7 @@ fn differences(old: &Old, new: &Record) -> Vec<String> {
         let show = |r: &Option<String>| r.clone().unwrap_or_else(|| "none".into());
         out.push(format!("redirect {} -> {}", show(&old.redirect), show(&new.redirect)));
     }
-    if old.title != new.title {
+    if old.title_pattern != new.title_pattern {
         let show = |t: &Option<String>| t.as_ref().map_or("none".into(), |t| format!("\"{t}\""));
         out.push(format!("title {} -> {}", show(&old.title), show(&new.title)));
     }
@@ -250,6 +254,23 @@ mod tests {
         assert_eq!(d.changed, vec![(Key::of(&rec("/b", 0, 0)), "status 403 -> 200".to_string())]);
         assert_eq!(d.gone, vec![Key::of(&rec("/c", 0, 0))]);
         assert!(d.unknown.is_empty() && d.is_changed());
+    }
+
+    #[test]
+    fn a_title_changes_only_when_more_than_the_word_or_a_number_does() {
+        let page =
+            |title: &str, pattern: &str| Record { title: Some(title.into()), title_pattern: Some(pattern.into()), ..rec("/w", 200, 10) };
+        let new = [page("Index of /w at 12:31", "Index of \0w at 0:0")];
+        assert!(!diff(&base(&[page("Index of /w at 09:02", "Index of \0w at 0:0")]), &new, |_| Now::NotFound).is_changed());
+        // a report of 1.0.0 holds only the pattern, as the title
+        let old =
+            Record { title: Some("Index of \0w at 0:0".into()), title_pattern: Some("Index of \0w at 0:0".into()), ..rec("/w", 200, 10) };
+        assert!(!diff(&base(&[old]), &new, |_| Now::NotFound).is_changed());
+        let d = diff(&base(&[page("Welcome", "Welcome")]), &new, |_| Now::NotFound);
+        assert_eq!(d.changed[0].1, "title \"Welcome\" -> \"Index of /w at 12:31\"");
+        // the word was `title` itself: no pattern, but a title
+        let odd = Record { title_pattern: None, ..page("Titles", "") };
+        assert!(!diff(&base(std::slice::from_ref(&odd)), std::slice::from_ref(&odd), |_| Now::NotFound).is_changed());
     }
 
     #[test]

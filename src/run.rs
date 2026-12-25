@@ -600,6 +600,7 @@ mod tests {
             raw_len: 0,
             content_type: String::new(),
             title: None,
+            title_pattern: None,
             redirect: redirect.map(str::to_string),
             words: 0,
             lines: 0,

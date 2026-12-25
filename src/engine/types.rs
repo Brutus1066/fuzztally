@@ -124,7 +124,11 @@ pub struct Hit {
     pub status: u16,
     pub raw_len: usize,
     pub content_type: String,
+    /// As the page sent it.
     pub title: Option<String>,
+    /// The title without what changes from one request to the next (the word, numbers,
+    /// ids): for comparing.
+    pub title_pattern: Option<String>,
     pub redirect: Option<String>,
     /// Words and lines of the raw body, for filters and output.
     pub words: usize,

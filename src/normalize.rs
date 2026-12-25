@@ -12,6 +12,13 @@ use std::sync::LazyLock;
 
 const WORD: &str = "\u{0}w";
 
+/// Normalised text for people: the placeholders written out.
+pub fn readable(s: &str) -> String {
+    [(WORD, "[word]"), ("\u{0}u", "[id]"), ("\u{0}t", "[id]"), ("\u{0}h", "[id]")]
+        .iter()
+        .fold(s.to_string(), |s, (from, to)| s.replace(from, to))
+}
+
 static UUID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_=-]{16,}").unwrap());

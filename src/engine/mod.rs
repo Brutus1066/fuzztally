@@ -31,7 +31,7 @@ pub use types::{DriftEvents, Evidence, Hit, LiveHit, Options, Outcome, Progress,
 
 use crate::cause;
 use crate::cluster::{Cluster, Clusters};
-use crate::fingerprint::{Fingerprint, distance};
+use crate::fingerprint::{Fingerprint, distance, title_of};
 use crate::insight;
 use crate::prepare::Plan;
 use crate::request::Request;
@@ -440,7 +440,8 @@ impl Engine {
             status: first.status,
             raw_len: first.raw_len,
             content_type: fp.content_type.clone(),
-            title: fp.title.clone(),
+            title: title_of(&first.body),
+            title_pattern: fp.title.clone(),
             redirect: first.location.clone(),
             words: first.body.split_whitespace().count(),
             lines: first.body.lines().count(),

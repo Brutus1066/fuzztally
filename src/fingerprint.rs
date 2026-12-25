@@ -30,6 +30,7 @@ pub struct Fingerprint {
     pub status: u16,
     /// Media type only, lower case, without parameters.
     pub content_type: String,
+    /// Normalised like the redirect: for telling pages apart, not for showing.
     pub title: Option<String>,
     /// Redirect target, normalised (the words replaced).
     pub redirect: Option<String>,
@@ -39,17 +40,21 @@ pub struct Fingerprint {
     pub simhash: u64,
 }
 
+/// The page's title as it was sent, on one line and at most 200 characters.
+pub fn title_of(html: &str) -> Option<String> {
+    let c = TITLE.captures(html)?;
+    Some(c[1].split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect())
+}
+
 impl Fingerprint {
     pub fn of(r: &Response, words: &[&str]) -> Fingerprint {
         let cut = cut_forms(&r.body, words);
         let all: Vec<&str> = words.iter().copied().chain(cut.iter().map(String::as_str)).collect();
         let norm = normalize(&r.body, &all);
-        let title =
-            TITLE.captures(&norm).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" ")).map(|t| t.chars().take(200).collect());
         Fingerprint {
             status: r.status,
             content_type: r.content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase(),
-            title,
+            title: title_of(&norm),
             redirect: r.location.as_deref().map(|l| normalize(l, words)),
             len: norm.len(),
             words: norm.split_whitespace().count(),

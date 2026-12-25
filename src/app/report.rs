@@ -4,6 +4,7 @@ use super::scan::Scan;
 use super::text::{plain, plural, size, thousands};
 use fuzztally::engine::{Hit, WordResult};
 use fuzztally::insight;
+use fuzztally::normalize::readable;
 use fuzztally::output::{self, Record, Summary};
 use fuzztally::params::Discovery;
 use fuzztally::run::{FolderReport, JobKind, Run};
@@ -50,6 +51,7 @@ pub fn record(r: &WordResult, h: &Hit, kind: JobKind, url_shows_words: bool) -> 
         lines: h.lines,
         content_type: h.content_type.clone(),
         title: h.title.clone(),
+        title_pattern: h.title_pattern.clone(),
         redirect: h.redirect.clone(),
         confirmed: h.confirmed,
         time_ms: h.time_ms,
@@ -166,12 +168,12 @@ pub fn explain(f: &FolderReport) {
             c.id,
             c.status,
             if c.content_type.is_empty() { "-" } else { &c.content_type },
-            c.title.as_ref().map_or("-".to_string(), |t| format!("\"{t}\"")),
+            c.title.as_ref().map_or("-".to_string(), |t| format!("\"{}\"", plain(&readable(t)))),
             if c.len.0 == c.len.1 { format!("{} B", c.len.0) } else { format!("{}-{} B", c.len.0, c.len.1) },
             c.source,
         );
         if let Some(to) = &c.redirect {
-            line.push_str(&format!(", redirect to {to}"));
+            line.push_str(&format!(", redirect to {}", plain(&readable(to))));
         }
         line.push_str(if c.trusted { ", trusted" } else { ", not verified" });
         if !c.active {
