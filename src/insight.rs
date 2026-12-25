@@ -7,6 +7,7 @@ use crate::harvest::{html_links, resolve};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// Reply headers that say something about the server.
@@ -69,8 +70,7 @@ fn re(p: &str) -> Regex {
 
 static FORM: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<form\b([^>]*)>(.*?)(?:</form\s*>|$)"));
 static FIELD: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<(?:input|select|textarea)\b([^>]*)>"));
-static ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?is)\b(name|type|method|action|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#));
+static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#));
 static GENERATOR: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)<meta\b[^>]*\bname\s*=\s*["']generator["'][^>]*>"#));
 static STRINGS: LazyLock<Regex> = LazyLock::new(|| re(r#""((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`"#));
 static TEMPLATE_PART: LazyLock<Regex> = LazyLock::new(|| re(r"\$\{[^}]*\}|\{[^{}/]*\}"));
@@ -114,9 +114,21 @@ static SECRETS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("password-hashes", re(r"(?m)^# -FrontPage-\s*$")),
         ("slack-token", re(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
         ("jwt", re(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-        ("password-in-page", re(r#"(?i)(?:db_password|passwd|password|secret_key)['"]?\s*(?:=|=>|:)\s*['"][^'"\s<>{}]{4,}['"]"#)),
     ]
 });
+
+static PASSWORD: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"(?i)(?:db_password|passwd|password|secret_key)['"]?\s*(?:=|=>|:)\s*['"]([^'"\s<>{}]{4,})['"]"#));
+/// What stands behind `password:` in translations, form rules and type descriptions.
+const NOT_A_PASSWORD: &[&str] =
+    &["password", "passwd", "passwort", "required", "string", "text", "null", "undefined", "current-password", "new-password", "confirm"];
+
+/// Whether a password is written out in the page.
+fn has_password(body: &str) -> bool {
+    PASSWORD
+        .captures_iter(body)
+        .any(|c| !NOT_A_PASSWORD.contains(&c[1].trim_end_matches([':', '*', '.', '?', '!']).to_lowercase().as_str()))
+}
 
 /// (tag, text that shows it). Lower case is compared with the lower-cased body.
 const MARKS: &[(&str, &str)] = &[
@@ -132,6 +144,8 @@ const MARKS: &[(&str, &str)] = &[
     ("stack-trace", "\tat org."),
     ("debug-page", "you're seeing this error because you have <code>debug = true</code>"),
     ("phpinfo", "<title>phpinfo()</title>"),
+    // since PHP 7.3: <title>PHP 8.2.7 - phpinfo()</title>
+    ("phpinfo", " - phpinfo()</title>"),
     ("server-status", "<title>apache status</title>"),
     ("default-page", "<title>welcome to nginx!</title>"),
     ("default-page", "apache2 ubuntu default page"),
@@ -296,10 +310,15 @@ fn yaml_str<'a>(y: &'a Yaml, key: &str) -> Option<&'a str> {
 pub fn api_endpoints(body: &str) -> Vec<Endpoint> {
     // cheap test first, and no anchors: a small file of YAML aliases can expand hugely
     let head: String = body.chars().take(4000).collect();
-    if !(head.contains("openapi") || head.contains("swagger")) || !body.contains("paths") || has_yaml_alias(body) {
+    if !(head.contains("openapi") || head.contains("swagger")) || !body.contains("paths") {
         return vec![];
     }
-    let Ok(docs) = YamlLoader::load_from_str(body) else { return vec![] };
+    // JSON writes a character outside the first 65,536 as two escapes, which YAML refuses
+    let body = SURROGATE.replace_all(body, r"\u003f");
+    if has_yaml_alias(&body) {
+        return vec![];
+    }
+    let Ok(docs) = YamlLoader::load_from_str(&body) else { return vec![] };
     let Some(doc) = docs.first() else { return vec![] };
     if doc["openapi"].is_badvalue() && doc["swagger"].is_badvalue() {
         return vec![];
@@ -338,9 +357,19 @@ pub fn api_endpoints(body: &str) -> Vec<Endpoint> {
     out
 }
 
+static SURROGATE: LazyLock<Regex> = LazyLock::new(|| re(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}"));
+
+/// Whether the file uses an alias anywhere, as the parser itself sees it.
 fn has_yaml_alias(body: &str) -> bool {
-    static ALIAS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)(?:^\s*-|:)\s+\*[A-Za-z0-9_\-]+\s*$"));
-    ALIAS.is_match(body)
+    struct Aliases(bool);
+    impl EventReceiver for Aliases {
+        fn on_event(&mut self, e: Event) {
+            self.0 |= matches!(e, Event::Alias(_));
+        }
+    }
+    let mut seen = Aliases(false);
+    let _ = Parser::new_from_str(body).load(&mut seen, true);
+    seen.0
 }
 
 /// What the page at `url` names: same-site URLs without query or fragment.
@@ -436,6 +465,9 @@ pub fn read(url: &str, status: u16, content_type: &str, meta: &Meta, body: &str)
             tags.insert(*tag);
         }
     }
+    if has_password(body) {
+        tags.insert("password-in-page");
+    }
     if body.starts_with("ref: refs/") || (body.starts_with("[core]") && body.contains("repositoryformatversion")) {
         tags.insert("git-repository");
     }
@@ -467,7 +499,8 @@ pub fn read(url: &str, status: u16, content_type: &str, meta: &Meta, body: &str)
     if node_signs(body) >= 2 {
         tags.insert("node-source");
     }
-    if WEBSHELL_MARKS.iter().any(|m| lower.contains(m)) {
+    // a page that only writes about one has the name too, but nothing to send commands with
+    if lower.contains("<form") && WEBSHELL_MARKS.iter().any(|m| lower.contains(m)) {
         tags.insert("possible-webshell");
     }
     if url.ends_with(".map") && body.contains("\"sources\"") && body.contains("\"mappings\"") {
@@ -568,6 +601,15 @@ mod tests {
         let f = html("<title>c99shell v2</title><form><input name=cmd></form>");
         assert_eq!(f.tags, vec!["possible-webshell"]);
         assert_eq!(priority(200, &f), 3);
+        assert!(html("<title>News</title><p>How c99shell got onto a server</p>").tags.is_empty());
+    }
+
+    #[test]
+    fn a_label_is_not_a_password() {
+        for harmless in [r#"{"password":"Password"}"#, r#"rules = {password: "required"}"#, r#"{"password": "Password:"}"#] {
+            assert!(html(harmless).tags.is_empty(), "{harmless}");
+        }
+        assert_eq!(html(r#"{"password":"Password"} db_password = 'hunter22'"#).tags, vec!["password-in-page"]);
     }
 
     fn html(body: &str) -> Facts {

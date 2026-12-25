@@ -46,6 +46,8 @@ struct Old {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Baseline {
     pub target: String,
+    /// Words the earlier scan has no answer for, or found and hid by its filters.
+    pub incomplete: usize,
     hits: Vec<Old>,
 }
 
@@ -83,7 +85,9 @@ pub fn parse(text: &str, needs_input: bool) -> Result<Baseline, String> {
             tags: strings("tags"),
         });
     }
-    Ok(Baseline { target: doc["target"].as_str().unwrap_or("").to_string(), hits })
+    let count = |name: &str| doc["summary"][name].as_u64().unwrap_or(0) as usize;
+    let incomplete = count("unanswered") + count("unstable") + count("not_tried") + count("hidden_by_filters");
+    Ok(Baseline { incomplete, target: doc["target"].as_str().unwrap_or("").to_string(), hits })
 }
 
 /// How this scan ended for something the earlier one found.

@@ -23,11 +23,7 @@ pub fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// Text from the target, safe to print: no control characters, so a page cannot send
-/// escape codes to the terminal.
-pub fn plain(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
-}
+pub use fuzztally::output::plain;
 
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n as u64), if n == 1 { one } else { many })

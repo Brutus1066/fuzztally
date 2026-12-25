@@ -316,7 +316,7 @@ fn max_time_stops_and_the_rest_is_resumed() {
     let (code, out, err) = run(d.path(), &[&base[..], &["--resume", "fuzztally.resume"]].concat());
     assert_eq!(code, 0, "{out}{err}");
     assert!(err.contains("every word has an answer now"), "{err}");
-    let all: BTreeSet<String> = first.union(&paths(d.path(), "part.json")).cloned().collect();
+    let all: BTreeSet<String> = first.union(&paths(d.path(), "part-2.json")).cloned().collect();
     assert_eq!(all, set(&["/plain/known1", "/plain/known2"]));
     let (code, _, err) = run(d.path(), &[&base[..], &["--max-time", "soon"]].concat());
     assert_eq!(code, 1);

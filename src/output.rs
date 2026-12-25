@@ -82,6 +82,10 @@ pub struct Summary {
     pub withdrawn: Vec<WithdrawnRecord>,
     /// How much fuzztally had to adapt to the target.
     pub calibration: Calibration,
+    /// What `--params` came to, when it was asked for.
+    pub params: Option<Value>,
+    /// Parameter names left without an answer.
+    pub params_left: usize,
 }
 
 /// A hit that was taken back after a second look.
@@ -272,6 +276,9 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
         },
         "results": results,
     });
+    if let Some(p) = &s.params {
+        doc["summary"]["params"] = p.clone();
+    }
     if let Some(c) = &s.compare {
         doc["compare"] = c.clone();
     }
@@ -283,10 +290,18 @@ fn json_doc(s: &Summary, records: &[Record]) -> String {
     out
 }
 
+/// Text from the target, safe to show: no control characters, so a page cannot send escape
+/// codes to the terminal, and none that are invisible or change the reading direction.
+pub fn plain(s: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+    s.chars().map(|c| if c.is_control() || hidden(c) { ' ' } else { c }).collect()
+}
+
 /// A cell that starts with = + - @ or a control character is read as a formula by
 /// spreadsheets. Titles and redirects come from the target, so they get a leading quote.
 fn defuse(cell: &str) -> String {
-    if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{cell}") } else { cell.to_string() }
+    let cell = plain(cell);
+    if cell.trim_start().starts_with(['=', '+', '-', '@']) { format!("'{cell}") } else { cell }
 }
 
 fn csv_cell(cell: &str) -> String {
@@ -299,19 +314,19 @@ fn csv(records: &[Record]) -> String {
     for r in records {
         let cells = [
             r.status.to_string(),
-            r.method.clone(),
+            defuse(&r.method),
             defuse(&r.url),
             r.size.to_string(),
             r.words.to_string(),
             r.lines.to_string(),
-            r.content_type.clone(),
+            defuse(&r.content_type),
             defuse(r.title.as_deref().unwrap_or("")),
             defuse(r.redirect.as_deref().unwrap_or("")),
             r.confirmed.to_string(),
             r.time_ms.to_string(),
             priority_name(r.priority).to_string(),
             r.tags.join(" "),
-            r.found_params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(" "),
+            defuse(&r.found_params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(" ")),
             defuse(&r.input.join(" ")),
         ];
         out.push_str(&cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
@@ -320,8 +335,14 @@ fn csv(records: &[Record]) -> String {
     out
 }
 
+/// Text in a table cell. A backslash is escaped too, or `\|` from the site would end the cell.
 fn md_cell(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    plain(s).replace('\\', "\\\\").replace('|', "\\|").replace('<', "&lt;")
+}
+
+/// Text written by the site: shown as text, never as a link, a picture or HTML.
+fn md_text(s: &str) -> String {
+    md_cell(s).replace('[', "\\[").replace(']', "\\]").replace('`', "\\`").replace('*', "\\*")
 }
 
 fn markdown(s: &Summary, records: &[Record]) -> String {
@@ -340,9 +361,9 @@ fn markdown(s: &Summary, records: &[Record]) -> String {
             r.status,
             md_cell(&if r.input.is_empty() { r.url.clone() } else { format!("{}  [{}]", r.url, r.input.join(" ")) }),
             r.size,
-            md_cell(r.title.as_deref().unwrap_or("")),
-            md_cell(r.redirect.as_deref().unwrap_or("")),
-            r.tags.join(" ")
+            md_text(r.title.as_deref().unwrap_or("")),
+            md_text(r.redirect.as_deref().unwrap_or("")),
+            format!("{}{}", r.tags.join(" "), if r.confirmed { "" } else { " (not fully confirmed)" }).trim_start()
         ));
     }
     out

@@ -84,6 +84,7 @@ pub fn print_params(d: &Discovery, out: Out) {
             text.push_str(&format!("  note: {n}\n"));
         }
     }
+    let text: String = text.lines().map(|l| plain(l) + "\n").collect();
     if out == Out::Table {
         print!("{text}");
     } else {
@@ -118,8 +119,8 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, url_shows_words: boo
         let n = thousands(f.report.tally().words as u64);
         let names = plural(f.report.tally().words, "name", "names");
         match f.kind {
-            JobKind::Folder => println!("{}  ({n} words)", f.url),
-            JobKind::Copies => println!("{}  (old copies of what was found, {names})", f.url),
+            JobKind::Folder => println!("{}  ({n} words)", plain(&f.url)),
+            JobKind::Copies => println!("{}  (old copies of what was found, {names})", plain(&f.url)),
             JobKind::Crawl => println!("{}  (named by pages found, {names})", plain(&f.url)),
             JobKind::Leftover => println!("{}  (leftover files and the names in them, {names})", plain(&f.url)),
             JobKind::Archive => println!("{}  (seen by the web archive, {names})", plain(&f.url)),
@@ -156,9 +157,15 @@ pub fn print_folder(f: &FolderReport, url_has_marker: bool, url_shows_words: boo
     }
 }
 
+/// Where a word was asked, for the lists of unfinished words: the URL, and the words when
+/// the URL does not show them.
+pub fn place(r: &WordResult, url_shows_words: bool) -> String {
+    if url_shows_words { r.request.url.clone() } else { format!("{}  [{}]", r.request.url, r.words.join(" ")) }
+}
+
 /// `--explain`: the not-found pages learned in a folder.
 pub fn explain(f: &FolderReport) {
-    eprintln!("not-found kinds learned in {}:", f.url);
+    eprintln!("not-found kinds learned in {}:", plain(&f.url));
     if f.report.clusters.list.is_empty() {
         eprintln!("  none: the target gave no usable answer to the calibration probes");
     }
@@ -179,7 +186,7 @@ pub fn explain(f: &FolderReport) {
         if !c.active {
             line.push_str(", retired: it was a passing page, not a real not-found page");
         }
-        eprintln!("{line}");
+        eprintln!("{}", plain(&line));
     }
     eprintln!("  a word is reported when its reply matches none of these, and is the same on a second request");
 }
@@ -316,7 +323,7 @@ pub fn summary_line(scan: &Scan, totals: &Totals) -> String {
 pub fn print_summary(scan: &Scan, run: &Run, totals: &Totals) {
     let sum = &totals.summary;
     for note in &run.notes {
-        eprintln!("note: {note}");
+        eprintln!("note: {}", plain(note));
     }
     say(scan.out, &summary_line(scan, totals));
     if !sum.causes.is_empty() {
@@ -332,7 +339,7 @@ pub fn print_summary(scan: &Scan, run: &Run, totals: &Totals) {
             JobKind::Copies => "old-copy check not done",
             _ => "named paths not asked for",
         };
-        eprintln!("{what} (the scan stopped first): {}", j.url);
+        eprintln!("{what} (the scan stopped first): {}", plain(&j.url));
     }
     if scan.args.explain {
         run.folders.iter().for_each(explain);

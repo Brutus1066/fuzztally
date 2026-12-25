@@ -1,3 +1,18 @@
+// The standard macros panic when the reader has gone (`| head -1`), which would lose the
+// result files and the resume file. A line nobody reads is dropped instead.
+macro_rules! print {
+    ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!($($t)*)); }};
+}
+macro_rules! println {
+    ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{}\n", format_args!($($t)*))); }};
+}
+macro_rules! eprint {
+    ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!($($t)*)); }};
+}
+macro_rules! eprintln {
+    ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*))); }};
+}
+
 mod app;
 
 use app::{finish, report, scan, text::fail};
@@ -6,7 +21,7 @@ use fuzztally::{cli::Args, lists, mcp, prepare::prepare, skill};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let mut raw = std::env::args().skip(1);
+    let mut raw = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
     match raw.next().as_deref() {
         Some("mcp") => return mcp::main(raw),
         Some("skill") => {

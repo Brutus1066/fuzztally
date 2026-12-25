@@ -60,11 +60,12 @@ pub fn dry_run(args: &Args, plan: &Plan) {
     for n in 0..plan.total.min(args.show) {
         let r = plan.request(n);
         // as it goes on the wire: percent-encoded, without a fragment
+        let raw = args.raw_path && fuzztally::rawsend::needs_raw(&r.url);
         let url = reqwest::Url::parse(&r.url).map_or(r.url.clone(), |mut u| {
             u.set_fragment(None);
             u.to_string()
         });
-        println!("{} {}", r.method, url);
+        println!("{} {}", r.method, if raw { &r.url } else { &url });
         for (k, v) in &r.headers {
             println!("    {k}: {v}");
         }
@@ -102,7 +103,8 @@ fn options(args: &Args, plan: &Plan, progress: Arc<Progress>, started: Instant) 
         insecure: args.insecure,
         rate,
         delay,
-        deadline: max_time.map(|m| started + m),
+        // a time too far away to count to is no limit
+        deadline: max_time.and_then(|m| started.checked_add(m)),
         follow_redirects: args.follow_redirects,
         jar: args.keep_cookies.then(|| Arc::new(fuzztally::cookies::Jar::new())),
         ask_options: args.options,
@@ -165,6 +167,17 @@ fn check(args: &Args, opts: &Options) -> Result<(), String> {
     }
     if args.raw_path && args.proxy.is_some() {
         return Err("--raw-path cannot be used with --proxy: the words it sends as written do not go through a proxy".into());
+    }
+    if let Some(out) = &args.output {
+        let inputs = args.wordlists.iter().map(|w| fuzztally::marker::WordlistSpec::parse(w, &args.marker).path);
+        let files = [&args.urls_file, &args.request, &args.url_list, &args.params, &args.resume];
+        if let Some(f) = inputs.chain(files.into_iter().flatten().cloned()).find(|f| super::finish::same_file(f, out)) {
+            return Err(format!("-o {out} would write over {f}, which this scan reads"));
+        }
+        let dir = std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty());
+        if dir.is_some_and(|d| !d.is_dir()) {
+            return Err(format!("-o {out}: that folder does not exist"));
+        }
     }
     engine::build_client(opts, opts.proxy.as_deref())?;
     if let Some(rp) = &args.replay_proxy {

@@ -315,6 +315,12 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
     for h in &args.headers {
         template.headers.push(request::parse_header(h)?);
     }
+    // as curl does: without it most servers do not read a form body at all
+    if args.data.is_some() && !template.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        let json = args.data.as_deref().is_some_and(|d| d.trim_start().starts_with(['{', '[']));
+        let kind = if json { "application/json" } else { "application/x-www-form-urlencoded" };
+        template.headers.push(("Content-Type".into(), kind.into()));
+    }
     let connect = apply_vhost(args, &specs, &mut template, &mut targets)?;
     if let Some(c) = &args.cookie {
         set_header(&mut template.headers, "Cookie", c);

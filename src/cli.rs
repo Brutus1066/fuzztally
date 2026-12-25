@@ -172,7 +172,7 @@ pub struct Args {
     pub recursion_depth: usize,
 
     /// Also treat hits with these status codes as folders, like 403,200
-    #[arg(long, value_name = "LIST")]
+    #[arg(long, value_name = "LIST", requires = "recursion")]
     pub recursion_status: Option<String>,
 
     /// Look for old copies: NAME.bak, NAME~, .NAME.swp, NAME_old and the like for every file found, NAME.zip for every folder, HOST.zip and HOST.sql for the site
@@ -237,7 +237,7 @@ pub struct Args {
     pub params_chunk: usize,
 
     /// Where --params finds nothing on a page, ask it again with fewer names per request (8), in case the page reads only the first few names of a request. About three times the requests for those pages
-    #[arg(long)]
+    #[arg(long, requires = "params")]
     pub params_thorough: bool,
 
     /// Most pages --params looks at
@@ -286,7 +286,7 @@ pub struct Args {
     pub compare: Option<String>,
 
     /// Output file format (default: from the file extension, else json)
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, requires = "output")]
     pub format: Option<Format>,
 
     /// After the scan, list the kinds of not-found page that were learned
@@ -368,8 +368,8 @@ impl Args {
     /// --rate, checked.
     pub fn rate(&self) -> Result<Option<f64>, String> {
         match self.rate {
-            Some(r) if !(r.is_finite() && r > 0.0) => Err(format!("--rate must be a number above 0, not {r}")),
-            r => Ok(r),
+            Some(r) => usable_rate(r).map(Some).ok_or_else(|| format!("--rate must be a number from 0.001 up, not {r}")),
+            None => Ok(None),
         }
     }
 
@@ -387,6 +387,11 @@ impl Args {
             })
             .collect()
     }
+}
+
+/// A rate that can be kept: one request in 1,000 seconds is the slowest.
+pub fn usable_rate(r: f64) -> Option<f64> {
+    (r.is_finite() && r >= 0.001).then_some(r)
 }
 
 /// `90s`, `30m`, `2h`, `1h30m`, or a plain number of seconds.

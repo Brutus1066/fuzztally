@@ -1,21 +1,23 @@
 //! What happens after the last word: parameters, the proxy replay, the result files, the
 //! resume file and the exit code.
 
-use super::report::{Out, Totals, print_params, say};
+use super::report::{Out, Totals, place, print_params, say};
 use super::scan::Scan;
 use super::text::{plain, plural, thousands};
 use fuzztally::brief;
 use fuzztally::compare::{self, Key, Now};
 use fuzztally::engine::{self, Outcome};
-use fuzztally::output::{self, Format, Record};
+use fuzztally::output::{self, Format};
 use fuzztally::resume::{self, Saved, SavedJob, State};
 use fuzztally::run::{JobKind, Run};
+use serde_json::json;
 use std::io::Write;
 use std::process::ExitCode;
 
 /// `--params`: asks every page found which parameter names it reacts to. True when some
 /// names are left without an answer.
-fn params(scan: &Scan, records: &mut [Record], list: &str) -> bool {
+fn params(scan: &Scan, totals: &mut Totals, list: &str) -> bool {
+    let records = &mut totals.records;
     let (pages, over) = fuzztally::params::endpoints(records, list, scan.args.params_max);
     if pages.is_empty() {
         eprintln!("params: no page was found that can be asked for parameters (GET, status 200 to 399)");
@@ -44,6 +46,17 @@ fn params(scan: &Scan, records: &mut [Record], list: &str) -> bool {
                         rec.found_params = d.found.iter().map(|f| (f.name.clone(), f.how.clone())).collect();
                     }
                 }
+                totals.summary.requests += sum.requests;
+                totals.summary.params_left = left;
+                totals.summary.params = Some(json!({
+                    "pages": sum.pages.len(),
+                    "names": asked,
+                    "found": found,
+                    "left": left,
+                    "unanswered": sum.pages.iter().flat_map(|d| d.unanswered.iter().map(|(n, why)| json!({ "url": d.url, "name": n, "why": why }))).take(100).collect::<Vec<_>>(),
+                    "unstable": sum.pages.iter().flat_map(|d| d.unstable.iter().map(|n| json!({ "url": d.url, "name": n }))).take(100).collect::<Vec<_>>(),
+                    "stopped": sum.stopped,
+                }));
                 let line = format!(
                     "params: {} pages, {} names asked: {} found, {} without an answer  ({} requests)",
                     sum.pages.len(),
@@ -68,7 +81,10 @@ fn params(scan: &Scan, records: &mut [Record], list: &str) -> bool {
                 }
                 return left > 0;
             }
-            Err(e) => eprintln!("params: {e}"),
+            Err(e) => {
+                eprintln!("params: {e}");
+                return true;
+            }
         }
     }
     false
@@ -99,6 +115,12 @@ fn compare_with(scan: &Scan, run: &Run, totals: &mut Totals) -> bool {
     let (Some(base), Some(path)) = (&scan.baseline, &scan.args.compare) else { return false };
     if !base.target.is_empty() && base.target != totals.summary.target {
         eprintln!("note: {path} is a scan of {}, not of this target", plain(&base.target));
+    }
+    if base.incomplete > 0 {
+        eprintln!(
+            "note: {path} has {} it could not settle or hid by filters; a page listed as new may have been there then",
+            plural(base.incomplete, "word", "words")
+        );
     }
     let diff = compare::diff(base, &totals.records, |key| fate(scan, run, key));
     say(scan.out, diff.text(path, plain).trim_end());
@@ -133,7 +155,7 @@ fn print_brief(scan: &Scan, run: &Run, totals: &Totals) {
         .iter()
         .flat_map(|f| &f.report.results)
         .filter(|r| matches!(r.outcome, Outcome::Unanswered(_) | Outcome::Unstable | Outcome::NotTried))
-        .map(|r| r.request.url.clone())
+        .map(|r| place(r, scan.url_shows_words))
         .chain(run.not_scanned.iter().map(|j| j.url.clone()))
         .collect();
     let mut notes = run.notes.clone();
@@ -144,8 +166,21 @@ fn print_brief(scan: &Scan, run: &Run, totals: &Totals) {
     let _ = std::io::stdout().flush();
 }
 
+/// Where a resumed scan writes its hits: a report that is there already holds the hits of
+/// the first part, so it is kept and this part gets a
+/// number. Only a file is kept: `/dev/stdout` is written to as asked.
+fn part_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = path.strip_suffix(ext.as_str()).unwrap_or(path);
+    std::iter::once(path.to_string())
+        .chain((2..).map(|n| format!("{stem}-{n}{ext}")))
+        .find(|p| !std::path::Path::new(p).is_file())
+        .expect("the numbers do not run out")
+}
+
 /// Two names for one file, such as `base.json` and `./base.json`.
-fn same_file(a: &str, b: &str) -> bool {
+pub fn same_file(a: &str, b: &str) -> bool {
     matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -161,6 +196,11 @@ fn write_output(scan: &Scan, totals: &Totals) -> bool {
         return true;
     }
     let format = scan.args.format.or_else(|| Format::from_path(path)).unwrap_or(Format::Json);
+    let given = path;
+    let path = &if scan.args.resume.is_some() { part_path(path) } else { path.clone() };
+    if path != given {
+        eprintln!("note: {given} holds the hits of the earlier part, so it was not overwritten");
+    }
     match std::fs::write(path, output::render(format, &totals.summary, &totals.records)) {
         Ok(()) => {
             eprintln!("wrote {} hits to {path}", totals.records.len());
@@ -191,7 +231,7 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool, chan
 
     let unfinished = jobs.iter().any(|j| j.state != State::Done);
     if !unfinished {
-        if scan.args.resume.is_some() && std::fs::remove_file(&scan.resume_path).is_ok() {
+        if !write_failed && scan.args.resume.is_some() && std::fs::remove_file(&scan.resume_path).is_ok() {
             eprintln!("every word has an answer now; removed {}", scan.resume_path);
         }
         return match (write_failed, params_left, changed) {
@@ -204,9 +244,11 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool, chan
     for f in &run.folders {
         for r in &f.report.results {
             match &r.outcome {
-                Outcome::Unanswered(why) => eprintln!("unanswered: {} ({why})", r.request.url),
+                Outcome::Unanswered(why) => {
+                    eprintln!("unanswered: {} ({})", plain(&place(r, scan.url_shows_words)), plain(why))
+                }
                 Outcome::Unstable => {
-                    eprintln!("unstable: {} (answered differently each time it was asked)", r.request.url)
+                    eprintln!("unstable: {} (answered differently each time it was asked)", plain(&place(r, scan.url_shows_words)))
                 }
                 _ => {}
             }
@@ -237,7 +279,7 @@ fn save_rest(scan: &Scan, run: &Run, params_left: bool, write_failed: bool, chan
 }
 
 pub fn finish(scan: &Scan, run: &Run, totals: &mut Totals, params_names: Option<&str>) -> ExitCode {
-    let params_left = params_names.is_some_and(|list| params(scan, &mut totals.records, list));
+    let params_left = params_names.is_some_and(|list| params(scan, totals, list));
     let changed = compare_with(scan, run, totals);
     replay(scan, run);
     if scan.out == Out::Brief {

@@ -54,7 +54,7 @@ pub fn get(names: &str) -> Option<Result<Vec<String>, String>> {
 /// `fuzztally lists [NAME]`: what there is, or the words of one list, to look at or to
 /// save and change.
 pub fn command(name: Option<&str>) -> Result<String, String> {
-    let Some(name) = name else {
+    let Some(name) = name.filter(|n| !matches!(*n, "-h" | "--help")) else {
         let mut out = String::new();
         for l in LISTS {
             out.push_str(&format!("{:<9} {:>4} words  {}\n", l.name, get(l.name).unwrap()?.len(), l.about));
@@ -101,6 +101,7 @@ mod tests {
         let two = get("@leaks,@legacy").unwrap().unwrap();
         assert!(two.contains(&"trace.axd".to_string()) && two.contains(&".htpasswd".to_string()));
         assert!(command(None).unwrap().contains("@legacy"));
+        assert_eq!(command(Some("--help")), command(None));
         assert_eq!(command(Some("leaks")), command(Some("@leaks")));
     }
 }

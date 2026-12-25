@@ -236,12 +236,17 @@ fn parse(path: &str, text: &str) -> Result<(String, String, Saved), String> {
 pub fn read(path: &str, plan: &Plan, extra: &str) -> Result<Saved, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("cannot read resume file '{path}': {e}"))?;
     let (id, total, mut saved) = parse(path, &text)?;
-    if id != plan_id(plan, extra) || total != (plan.total + saved.added.len()).to_string() {
+    // the total with the added words, counted as the scan itself does
+    let mut full = plan.clone();
+    if let Some(list) = plan.path_list().filter(|_| !saved.added.is_empty()) {
+        full.add_words(list, &saved.added)?;
+    }
+    if id != plan_id(plan, extra) || total != full.total.to_string() {
         return Err(format!(
             "resume file '{path}' belongs to a different scan: use the same URL, headers, body, mode, wordlists and options"
         ));
     }
-    let total = plan.total + saved.added.len();
+    let total = full.total;
     let damaged = |why: String| format!("resume file '{path}' is damaged ({why})");
     if text.starts_with(HEADER_V1) {
         saved.jobs[0].url = plan.template.url.clone();

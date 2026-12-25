@@ -9,6 +9,7 @@
 use clap::Parser;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -50,7 +51,8 @@ struct Server {
     rate: Option<f64>,
     out: Mutex<std::io::Stdout>,
     /// Scans running now, by request id.
-    running: Mutex<HashMap<String, Child>>,
+    /// `None` until its process has started.
+    running: Mutex<HashMap<String, Option<Child>>>,
     scans: AtomicU64,
 }
 
@@ -187,6 +189,9 @@ impl Server {
         let mut cmd = vec![format!("--url={url}"), "--brief".into(), "--quiet".into()];
 
         let mut words: Vec<String> = strings("words")?.into_iter().map(str::to_string).collect();
+        if words.len() > MAX_WORDS {
+            return Err(format!("at most {MAX_WORDS} words in one call"));
+        }
         let named = text("wordlist")?;
         if let Some(built_in) = named.and_then(crate::lists::get) {
             words.extend(built_in?);
@@ -201,14 +206,12 @@ impl Server {
                 return Err(format!("'{name}' is not a file in the wordlist folder"));
             }
             let list = std::fs::read(&path).map_err(|e| format!("cannot read '{name}': {e}"))?;
-            words.extend(String::from_utf8_lossy(&list).lines().map(str::to_string));
+            let list = String::from_utf8_lossy(&list);
+            words.extend(list.strip_prefix('\u{feff}').unwrap_or(&list).lines().map(str::to_string));
         }
         words.retain(|w| !w.is_empty());
         if words.is_empty() {
             return Err("give 'words' or 'wordlist'".into());
-        }
-        if words.len() > MAX_WORDS && args["wordlist"].is_null() {
-            return Err(format!("at most {MAX_WORDS} words in one call"));
         }
         let list = dir.join("words.txt");
         std::fs::write(&list, words.join("\n")).map_err(|e| format!("cannot write the wordlist: {e}"))?;
@@ -219,8 +222,13 @@ impl Server {
         }
         for h in strings("headers")? {
             // another Host would reach another site behind the same address
-            if h.split(':').next().is_some_and(|n| n.trim().eq_ignore_ascii_case("host")) {
+            let name = h.split(':').next().unwrap_or("").trim();
+            if name.eq_ignore_ascii_case("host") {
                 return Err("the Host header cannot be set".into());
+            }
+            // a word in the name could spell Host
+            if name.contains(crate::marker::DEFAULT_MARKER) {
+                return Err(format!("{} cannot be in the name of a header, only in its value", crate::marker::DEFAULT_MARKER));
             }
             cmd.push(format!("--header={h}"));
         }
@@ -240,7 +248,7 @@ impl Server {
         }
         let asked_rate = match &args["rate"] {
             Value::Null => None,
-            v => Some(v.as_f64().filter(|r| r.is_finite() && *r > 0.0).ok_or("'rate' must be a number above 0")?),
+            v => Some(v.as_f64().and_then(crate::cli::usable_rate).ok_or("'rate' must be a number from 0.001 up")?),
         };
         let rate = match (asked_rate, self.rate) {
             (Some(a), Some(cap)) => Some(a.min(cap)),
@@ -270,6 +278,9 @@ impl Server {
     fn scan_in(&self, id: &str, args: &Value, dir: &Path) -> Result<String, String> {
         let cmd = self.scan_command(args, dir)?;
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the fuzztally program: {e}"))?;
+        // held while the process starts, so that a cancellation cannot fall in between
+        let mut running = self.running.lock().unwrap();
+        let Some(slot) = running.get_mut(id) else { return Err("the scan was cancelled".into()) };
         let mut child = Command::new(exe)
             .args(cmd)
             .current_dir(dir)
@@ -288,11 +299,12 @@ impl Server {
         };
         let out = read(Box::new(child.stdout.take().expect("piped")));
         let err = read(Box::new(child.stderr.take().expect("piped")));
-        self.running.lock().unwrap().insert(id.to_string(), child);
+        *slot = Some(child);
+        drop(running);
         let status = loop {
             {
                 let mut running = self.running.lock().unwrap();
-                let Some(child) = running.get_mut(id) else { return Err("the scan was cancelled".into()) };
+                let Some(Some(child)) = running.get_mut(id) else { return Err("the scan was cancelled".into()) };
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     running.remove(id);
                     break status;
@@ -310,7 +322,7 @@ impl Server {
     }
 
     fn cancel(&self, id: &str) {
-        if let Some(mut child) = self.running.lock().unwrap().remove(id) {
+        if let Some(Some(mut child)) = self.running.lock().unwrap().remove(id) {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -384,6 +396,10 @@ impl Server {
                     let name = params["name"].as_str().unwrap_or("");
                     return self.error(&id, -32602, &format!("Unknown tool: {name}"), None);
                 }
+                match self.running.lock().unwrap().entry(id.to_string()) {
+                    Entry::Occupied(_) => return self.error(&id, -32600, "a scan with this request id is still running", None),
+                    Entry::Vacant(free) => free.insert(None),
+                };
                 let me = self.clone();
                 let args = params["arguments"].clone();
                 // on its own thread, so pings and cancellations are still answered
@@ -398,6 +414,7 @@ impl Server {
                         Err(e) if e == "the scan was cancelled" => return,
                         Err(e) => json!({ "resultType": "complete", "content": [{ "type": "text", "text": e }], "isError": true }),
                     };
+                    me.running.lock().unwrap().remove(&key);
                     me.reply(&id, result);
                 });
             }
@@ -427,8 +444,8 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("error: --max-time: '{}' is not a time like 90s, 30m or 2h", args.max_time);
         return ExitCode::from(1);
     };
-    if args.rate.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
-        eprintln!("error: --rate must be a number above 0");
+    if args.rate.is_some_and(|r| crate::cli::usable_rate(r).is_none()) {
+        eprintln!("error: --rate must be a number from 0.001 up");
         return ExitCode::from(1);
     }
     if let Some(d) = &args.wordlists
@@ -447,8 +464,12 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         scans: AtomicU64::new(0),
     });
     eprintln!("fuzztally mcp: ready; allowed: {}", server.allow.join(", "));
-    for line in std::io::stdin().lock().lines() {
+    for line in std::io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
+        let Ok(line) = String::from_utf8(line) else {
+            server.error(&Value::Null, -32700, "Parse error", None);
+            continue;
+        };
         if !line.trim().is_empty() {
             server.handle(&line);
         }
