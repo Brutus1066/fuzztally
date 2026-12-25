@@ -19,6 +19,8 @@ pub struct Cluster {
     pub words: (usize, usize),
     pub lines: (usize, usize),
     pub hashes: Vec<u64>,
+    /// How many replies it was learned from.
+    pub seen: usize,
     /// Where it was learned, for --explain: "calibration" or "confirmation".
     pub source: &'static str,
     /// Learned before the scan, or still produced by random words when checked later.
@@ -49,6 +51,7 @@ impl Cluster {
             words: (fp.words, fp.words),
             lines: (fp.lines, fp.lines),
             hashes: vec![fp.simhash],
+            seen: 1,
             source,
             trusted,
             active: true,
@@ -73,11 +76,25 @@ impl Cluster {
         s
     }
 
+    /// The page came out the same size for every random word. Then a reply that is a little
+    /// larger is not that page varying: it can be a small page of its own in a large layout
+    /// that both share.
+    pub fn is_fixed(&self) -> bool {
+        self.seen >= 3 && self.len.0 == self.len.1 && self.words.0 == self.words.1
+    }
+
     /// The full "is this the same not-found page" test.
     pub fn matches(&self, fp: &Fingerprint) -> bool {
+        self.matches_within(fp, self.is_fixed())
+    }
+
+    /// The same test for a page seen once; `fixed` says what is known of the page it is made from.
+    pub fn matches_within(&self, fp: &Fingerprint, fixed: bool) -> bool {
+        // still room for a short remark, such as a name that is spelled alike
+        let (most_len, most_words) = if fixed { (80, 12) } else { (usize::MAX, usize::MAX) };
         self.same_kind(fp)
-            && within(fp.len, self.len, (self.len.1 * 3 / 100).max(8))
-            && within(fp.words, self.words, (self.words.1 / 50).max(2))
+            && within(fp.len, self.len, (self.len.1 * 3 / 100).clamp(8, most_len))
+            && within(fp.words, self.words, (self.words.1 / 50).clamp(2, most_words))
             && within(fp.lines, self.lines, (self.lines.1 / 20).max(1))
             && self.nearest(fp.simhash) <= (self.spread() + 3).max(6)
     }
@@ -88,6 +105,7 @@ impl Cluster {
     }
 
     pub fn absorb(&mut self, fp: &Fingerprint) {
+        self.seen += 1;
         self.len = widen(self.len, fp.len);
         self.words = widen(self.words, fp.words);
         self.lines = widen(self.lines, fp.lines);

@@ -236,17 +236,24 @@ fn parse(path: &str, text: &str) -> Result<(String, String, Saved), String> {
 pub fn read(path: &str, plan: &Plan, extra: &str) -> Result<Saved, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("cannot read resume file '{path}': {e}"))?;
     let (id, total, mut saved) = parse(path, &text)?;
-    // the total with the added words, counted as the scan itself does
-    let mut full = plan.clone();
-    if let Some(list) = plan.path_list().filter(|_| !saved.added.is_empty()) {
-        full.add_words(list, &saved.added)?;
+    let different =
+        || format!("resume file '{path}' belongs to a different scan: use the same URL, headers, body, mode, wordlists and options");
+    if id != plan_id(plan, extra) {
+        return Err(different());
     }
-    if id != plan_id(plan, extra) || total != full.total.to_string() {
-        return Err(format!(
-            "resume file '{path}' belongs to a different scan: use the same URL, headers, body, mode, wordlists and options"
-        ));
+    // counted as the scan counted them: with several lists each added word is many requests,
+    // and one that cannot be sent as written is none
+    let full = if saved.added.is_empty() {
+        plan.total
+    } else {
+        let mut p = plan.clone();
+        p.add_words(plan.path_list().ok_or_else(different)?, &saved.added)?;
+        p.total
+    };
+    if total != full.to_string() {
+        return Err(different());
     }
-    let total = full.total;
+    let total = full;
     let damaged = |why: String| format!("resume file '{path}' is damaged ({why})");
     if text.starts_with(HEADER_V1) {
         saved.jobs[0].url = plan.template.url.clone();

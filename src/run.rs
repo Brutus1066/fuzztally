@@ -307,15 +307,10 @@ pub fn folder_of(r: &WordResult, h: &Hit, status_ranges: &[(u16, u16)]) -> Optio
     }
     let with_slash = format!("{base}/");
     if let Some(loc) = &h.redirect {
+        // compared as the client would send them: `docs/` and `/Old%20Site/` count too
         let loc = loc.split('?').next().unwrap_or("");
-        let absolute = if loc.starts_with("http://") || loc.starts_with("https://") {
-            loc.to_string()
-        } else if loc.starts_with('/') {
-            format!("{}{loc}", origin(base)?)
-        } else {
-            String::new()
-        };
-        if absolute == with_slash {
+        let leads_to = reqwest::Url::parse(base).and_then(|b| b.join(loc)).ok();
+        if leads_to.is_some() && leads_to == reqwest::Url::parse(&with_slash).ok() {
             return Some(with_slash);
         }
     }
@@ -491,10 +486,6 @@ pub fn run(
             stopped = true;
             run.stopped = Some("the time limit (--max-time) was reached".into());
         }
-        if stopped {
-            run.not_scanned.push(job);
-            continue;
-        }
         // names another job has sent meanwhile are not asked again
         if job.kind.is_named() && job.only.is_none() {
             let dir = job.url.strip_suffix(marker.as_str()).unwrap_or(&job.url).to_string();
@@ -507,6 +498,10 @@ pub fn run(
                     continue;
                 }
             }
+        }
+        if stopped {
+            run.not_scanned.push(job);
+            continue;
         }
         let report = scan_blocking(plan_for(plan, &job), opts.clone(), job.only.clone())?;
         sent.extend(report.results.iter().map(|r| r.request.url.clone()));

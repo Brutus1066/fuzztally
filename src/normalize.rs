@@ -49,8 +49,37 @@ pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
+/// As a value in a query string: `/` is encoded too (`next=%2Fadmin`).
+fn encode_all(s: &str) -> String {
+    url_encode(s).replace('/', "%2F")
+}
+
+/// The same with the hex digits in lower case (`%2fadmin`), as ASP.NET writes them.
+fn lower_hex(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut hex = 0;
+    for c in encoded.chars() {
+        out.push(if hex > 0 { c.to_ascii_lowercase() } else { c });
+        hex = if c == '%' { 2 } else { hex.max(1) - 1 };
+    }
+    out
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
+}
+
+/// `text` ends with a character that touches a word: a letter or digit, but not one that
+/// is the end of an escape such as `%2F`.
+fn touches(text: &str) -> bool {
+    let b = text.as_bytes();
+    let escape = b.len() >= 3 && b[b.len() - 3] == b'%' && b[b.len() - 2..].iter().all(u8::is_ascii_hexdigit);
+    !escape && text.chars().last().is_some_and(is_word_char)
 }
 
 /// Replaces `form` with the placeholder, but only where it stands alone: an edge of `form`
@@ -64,7 +93,7 @@ fn replace_bounded(s: &str, form: &str) -> String {
     while let Some(pos) = s[i..].find(form) {
         let start = i + pos;
         let end = start + form.len();
-        let before_ok = !first_w || !s[..start].chars().last().is_some_and(is_word_char);
+        let before_ok = !first_w || !touches(&s[..start]);
         let after_ok = !last_w || !s[end..].chars().next().is_some_and(is_word_char);
         if before_ok && after_ok {
             out.push_str(&s[i..start]);
@@ -127,9 +156,22 @@ pub fn normalize(text: &str, strip: &[&str]) -> String {
         if w.is_empty() {
             continue;
         }
-        for f in [w.to_string(), url_encode(w), html_escape(w)] {
-            if !forms.contains(&f) {
-                forms.push(f);
+        // pages also show the word in capitals, in lower case or with a capital first letter
+        for w in [w.to_string(), w.to_lowercase(), w.to_uppercase(), capital(w)] {
+            let (path, all) = (url_encode(&w), encode_all(&w));
+            for f in [
+                lower_hex(&path),
+                lower_hex(&all),
+                all.replace("%20", "+"),
+                lower_hex(&all).replace("%20", "+"),
+                path,
+                all,
+                html_escape(&w),
+                w,
+            ] {
+                if !forms.contains(&f) {
+                    forms.push(f);
+                }
             }
         }
     }

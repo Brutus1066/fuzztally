@@ -69,6 +69,17 @@ fn host_key(u: &reqwest::Url) -> String {
 }
 
 impl Engine {
+    /// Waits in short steps, so that a stopped scan does not sit out a long pause.
+    async fn pause_until(&self, at: Instant) -> Result<(), String> {
+        while let Some(left) = at.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+            if self.stopped() {
+                return Err(format!("{} this request was not sent", cause::STOPPED));
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(200))).await;
+        }
+        Ok(())
+    }
+
     /// One request. 429 and 503 count as "no usable answer" and slow the scan down.
     pub(super) async fn fetch(&self, req: &Request) -> Result<Response, String> {
         let method =
@@ -96,16 +107,9 @@ impl Engine {
         }
         if let Some((lo, hi)) = self.opts.delay {
             let span = hi.saturating_sub(lo).as_millis() as u64;
-            tokio::time::sleep(lo + Duration::from_millis(fastrand::u64(0..=span))).await;
+            self.pause_until(Instant::now() + lo + Duration::from_millis(fastrand::u64(0..=span))).await?;
         }
-        // in short steps, so that a stopped scan does not sit out a long pause
-        let slot = self.gate.slot();
-        while let Some(left) = slot.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
-            if self.stopped() {
-                return Err(format!("{} this request was not sent", cause::STOPPED));
-            }
-            tokio::time::sleep(left.min(Duration::from_millis(200))).await;
-        }
+        self.pause_until(self.gate.slot()).await?;
         self.requests.fetch_add(1, Ordering::Relaxed);
         if let Some(p) = &self.opts.progress {
             p.requests.fetch_add(1, Ordering::Relaxed);

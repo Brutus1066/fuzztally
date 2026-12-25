@@ -64,8 +64,10 @@ struct Engine {
     /// The marker that gets random words in probes: the first one used in the URL.
     probe_marker: usize,
     clusters: Mutex<Clusters>,
-    /// Which word shape produced each cluster, to check it again later.
-    cluster_shapes: Mutex<HashMap<usize, ShapeKey>>,
+    /// Which word shape and length produced each cluster, to check it again later.
+    cluster_shapes: Mutex<HashMap<usize, (ShapeKey, usize)>>,
+    /// Shapes whose random words got an answer. Only those can show that the target changed.
+    answered_shapes: Mutex<Vec<ShapeKey>>,
     requests: AtomicU64,
     warnings: Mutex<Vec<String>>,
     gate: Gate,
@@ -96,6 +98,7 @@ impl Engine {
             opts,
             clusters: Mutex::default(),
             cluster_shapes: Mutex::default(),
+            answered_shapes: Mutex::default(),
             requests: AtomicU64::new(0),
             warnings: Mutex::default(),
             stop: AtomicBool::new(false),
@@ -118,6 +121,16 @@ impl Engine {
                 e.halt("stopped with Ctrl-C".into());
             }
         })
+    }
+
+    /// Stops the engine when the time limit is reached.
+    fn stop_at_deadline(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        let at = self.opts.deadline?;
+        let e = self.clone();
+        Some(tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            e.halt("the time limit (--max-time) was reached".into());
+        }))
     }
 
     fn words_of(&self, idx: &[usize]) -> Vec<String> {
@@ -175,10 +188,10 @@ impl Engine {
 
     /// What calibration learns is trusted. What a confirmation learns is not, until random
     /// words still produce it at the end of the batch.
-    fn learn(&self, fp: &Fingerprint, source: &'static str, trusted: bool, key: &ShapeKey) {
+    fn learn(&self, fp: &Fingerprint, source: &'static str, trusted: bool, key: &ShapeKey, len: usize) {
         let (id, new) = self.clusters.lock().unwrap().learn(fp, source, trusted);
         if new {
-            self.cluster_shapes.lock().unwrap().insert(id, key.clone());
+            self.cluster_shapes.lock().unwrap().insert(id, (key.clone(), len));
         }
     }
 
@@ -198,8 +211,12 @@ impl Engine {
     async fn calibrate(&self, keys: &[ShapeKey]) {
         let mut replies = stream::iter(keys).map(|key| self.calibration_replies(key)).buffered(self.opts.concurrency.max(1));
         for (n, key) in keys.iter().enumerate() {
-            for fp in replies.next().await.unwrap_or_default() {
-                self.learn(&fp, "calibration", true, key);
+            let answers = replies.next().await.unwrap_or_default();
+            if !answers.is_empty() {
+                self.answered_shapes.lock().unwrap().push(key.clone());
+            }
+            for (fp, len) in answers.iter().zip(PROBE_LENGTHS) {
+                self.learn(fp, "calibration", true, key, len);
             }
             if n + 1 >= SILENT_SHAPES && self.calibration_answers.load(Ordering::Relaxed) == 0 {
                 return;
@@ -219,6 +236,14 @@ impl Engine {
             out.push(Fingerprint::of(&r, &refs(&strip_list(&req, &words))));
         }
         out
+    }
+
+    /// The shape to watch a batch with: that of its first word, or, if the site never answers
+    /// random words like it, one that it does answer.
+    fn watch_shape(&self, batch: &[usize]) -> ShapeKey {
+        let first = self.shape_key(&self.plan.combos.get(batch[0]));
+        let answered = self.answered_shapes.lock().unwrap();
+        if answered.contains(&first) { first } else { answered.first().cloned().unwrap_or(first) }
     }
 
     /// A random word of this shape still lands on a trusted not-found page.
@@ -251,7 +276,7 @@ impl Engine {
     /// Clusters learned since `first_new`: kept (and trusted) only if random words still
     /// produce them now. Returns the ids retired.
     async fn verify_new_clusters(&self, first_new: usize) -> Vec<usize> {
-        let new: Vec<(usize, ShapeKey)> = {
+        let new: Vec<(usize, (ShapeKey, usize))> = {
             let shapes = self.cluster_shapes.lock().unwrap();
             let c = self.clusters.lock().unwrap();
             c.list[first_new.min(c.list.len())..]
@@ -261,10 +286,11 @@ impl Engine {
                 .collect()
         };
         let mut retired = Vec::new();
-        for (id, key) in new {
+        for (id, (key, len)) in new {
             let mut seen = false;
             for _ in 0..2 {
-                let words = self.probe_words(&key, 12);
+                // as long as the word that found it: a site can refuse long names in its own way
+                let words = self.probe_words(&key, len);
                 let req = self.build(&words);
                 if let Ok(r) = self.fetch_retry(&req).await {
                     let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
@@ -285,9 +311,51 @@ impl Engine {
         retired
     }
 
+    /// When calibration learned several pages, one of them may have been a passing block page.
+    /// At the end of the scan, random words must still get each page that explains a word;
+    /// the words of a page that is gone are asked again.
+    async fn recheck_calibration(&self, results: &mut [WordResult]) {
+        let used: HashSet<usize> =
+            results.iter().filter_map(|r| if let Outcome::NotFound { cluster } = r.outcome { Some(cluster) } else { None }).collect();
+        let pages: Vec<(usize, (ShapeKey, usize))> = {
+            let shapes = self.cluster_shapes.lock().unwrap();
+            let c = self.clusters.lock().unwrap();
+            let learned = c.list.iter().filter(|cl| cl.active && cl.source == "calibration");
+            learned.filter_map(|cl| shapes.get(&cl.id).map(|s| (cl.id, s.clone()))).collect()
+        };
+        if pages.len() < 2 {
+            return;
+        }
+        for (id, (key, len)) in pages.into_iter().filter(|(id, _)| used.contains(id)) {
+            let (mut seen, mut answered) = (false, false);
+            for _ in 0..4 {
+                let words = self.probe_words(&key, len);
+                let req = self.build(&words);
+                if self.stopped() {
+                    return;
+                }
+                if let Ok(r) = self.fetch_retry(&req).await {
+                    answered = true;
+                    let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
+                    seen = self.clusters.lock().unwrap().list[id].matches(&fp);
+                }
+                if seen {
+                    break;
+                }
+            }
+            if answered && !seen {
+                self.clusters.lock().unwrap().list[id].active = false;
+                for r in results.iter_mut().filter(|r| matches!(r.outcome, Outcome::NotFound { cluster } if cluster == id)) {
+                    r.outcome = Outcome::Unanswered(cause::CHANGED.into());
+                }
+            }
+        }
+    }
+
     /// For a batch cut short, which gets no last checks. Words explained only by a page
     /// learned during the batch may be behind a passing block page: they are not finished.
-    /// Hits stay, but not as confirmed.
+    /// The same goes for a hit that was never checked at all. Other hits stay, but not as
+    /// confirmed.
     fn unsettle(&self, results: &mut [WordResult]) {
         let clusters = self.clusters.lock().unwrap();
         for r in results {
@@ -295,6 +363,7 @@ impl Engine {
                 Outcome::NotFound { cluster } if !clusters.list[*cluster].trusted => {
                     r.outcome = Outcome::Unanswered(cause::UNCHECKED.into());
                 }
+                Outcome::Found(hit) if !hit.confirmed => r.outcome = Outcome::Unanswered(cause::UNCHECKED.into()),
                 Outcome::Found(hit) => hit.confirmed = false,
                 _ => {}
             }
@@ -396,14 +465,15 @@ impl Engine {
         let front = front(word);
         let (_, _, base_len) = word_shape(&word[front.len()..]);
         let key = ShapeKey { front: front.to_string(), ..self.shape_key(&idx) };
-        let probe = self.probe_words(&key, base_len.max(10));
+        let probe_len = base_len.max(10);
+        let probe = self.probe_words(&key, probe_len);
         let probe_request = self.build(&probe);
         let probe_strip = strip_list(&probe_request, &probe);
         let (again, random) = tokio::join!(self.fetch_retry(&request), self.fetch_retry(&probe_request));
         if let Ok(r) = &random {
             let pfp = Fingerprint::of(r, &refs(&probe_strip));
             if self.find(&pfp).is_none() {
-                self.learn(&pfp, "confirmation", false, &key);
+                self.learn(&pfp, "confirmation", false, &key, probe_len);
             }
         }
         if let Some(cluster) = self.find(&fp) {
@@ -418,7 +488,8 @@ impl Engine {
             && let Some(cluster) = self.find(&Fingerprint::of(r, &refs(&probe_strip)))
         {
             let shown = Fingerprint::of(&with_words(r, &probe, &words), &refs(&strip));
-            if Cluster::new(cluster, &shown, "confirmation", false).matches(&fp) {
+            let fixed = self.clusters.lock().unwrap().list[cluster].is_fixed();
+            if Cluster::new(cluster, &shown, "confirmation", false).matches_within(&fp, fixed) {
                 return done(Outcome::NotFound { cluster }, Some(fp));
             }
         }
@@ -492,7 +563,7 @@ async fn run_words(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<WordRe
 /// Runs words in batches, checking after each batch that the target has not changed.
 async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<WordResult>, String> {
     let size = match engine.opts.batch {
-        0 => (engine.opts.concurrency * 50).max(1000),
+        0 => engine.opts.concurrency.saturating_mul(50).max(1000),
         n => n,
     };
     let mut out: Vec<WordResult> = Vec::with_capacity(indices.len());
@@ -501,7 +572,7 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
             out.extend(batch.iter().map(|&n| engine.result(n, Outcome::NotTried)));
             continue;
         }
-        let key = engine.shape_key(&engine.plan.combos.get(batch[0]));
+        let key = engine.watch_shape(batch);
         let mut attempt = 0;
         loop {
             let first_new = engine.clusters.lock().unwrap().list.len();
@@ -573,13 +644,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
         p.job_words.store(indices.len(), Ordering::Relaxed);
         p.job_done.store(0, Ordering::Relaxed);
     }
-    let deadline = engine.opts.deadline.map(|at| {
-        let e = engine.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep_until(at.into()).await;
-            e.halt("the time limit (--max-time) was reached".into());
-        })
-    });
+    let deadline = engine.stop_at_deadline();
 
     let ctrl_c = engine.stop_on_ctrl_c();
 
@@ -604,6 +669,9 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
     };
 
     engine.retrying.store(true, Ordering::Relaxed);
+    if !engine.stopped() {
+        engine.recheck_calibration(&mut results).await;
+    }
     // Retry rounds for words that are not settled: no usable answer, or asked twice and
     // answered differently (a block page or a changing target in between).
     for round in 0..engine.opts.retries {

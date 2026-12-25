@@ -30,7 +30,7 @@ pub(super) fn word_shape(w: &str) -> (Option<String>, bool, usize) {
     let slash = w.ends_with('/');
     let core = w.trim_end_matches('/');
     let ext = core.rsplit_once('.').and_then(|(base, e)| {
-        (!base.is_empty() && (1..=5).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| e.to_ascii_lowercase())
+        (!base.is_empty() && (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| e.to_ascii_lowercase())
     });
     let base_len = match &ext {
         Some(e) => core.len() - e.len() - 1,
@@ -89,8 +89,32 @@ pub(super) fn strip_list(req: &Request, words: &[String]) -> Vec<String> {
         if last.len() < w.len() && !last.is_empty() {
             v.push(last.to_string());
         }
+        // or leave out the last slash and the extension: `config` for `api/config.php`
+        for part in [last.trim_end_matches('/'), stem(last)] {
+            if !part.is_empty() && !v.iter().any(|x| x == part) {
+                v.push(part.to_string());
+            }
+        }
+    }
+    // or show `Copy%20of%20a.php` as `Copy of a.php`
+    for i in 0..v.len() {
+        if v[i].contains('%') {
+            let plain = String::from_utf8_lossy(&crate::prepare::percent_decoded(&v[i])).into_owned();
+            if !v.contains(&plain) {
+                v.push(plain);
+            }
+        }
     }
     v
+}
+
+/// The last part of a word without its extension and slash.
+fn stem(last: &str) -> &str {
+    let core = last.trim_end_matches('/');
+    match word_shape(last).0 {
+        Some(ext) => &core[..core.len() - ext.len() - 1],
+        None => core,
+    }
 }
 
 /// The reply to random `probe` words as it would read for `words`: each random word that
@@ -107,8 +131,9 @@ pub(super) fn with_words(r: &Response, probe: &[String], words: &[String]) -> Re
         if p == w {
             continue;
         }
-        // the whole word, then its last part where that stands alone
-        for (p, w) in [(p.as_str(), w.as_str()), (&p[front(p).len()..], &w[front(w).len()..])] {
+        // the whole word, then its last part where that stands alone, then without extension
+        let (last_p, last_w) = (&p[front(p).len()..], &w[front(w).len()..]);
+        for (p, w) in [(p.as_str(), w.as_str()), (last_p, last_w), (stem(last_p), stem(last_w))] {
             for (from, to) in [(p.to_string(), w.to_string()), (p.to_uppercase(), w.to_uppercase()), (capital(p), capital(w))] {
                 out.body = out.body.replace(&from, &to);
                 out.location = out.location.map(|l| l.replace(&from, &to));

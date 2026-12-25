@@ -16,7 +16,8 @@ pub struct Prober {
 }
 
 impl Prober {
-    /// Must be called inside the async runtime: Ctrl-C stops the sending, as in a scan.
+    /// Must be called inside the async runtime: Ctrl-C and the time limit stop
+    /// the sending, as in a scan.
     pub async fn new(opts: Options) -> Result<Prober, String> {
         let spec = crate::marker::WordlistSpec { path: String::new(), name: "TALLY".into() };
         let plan = Plan {
@@ -31,6 +32,7 @@ impl Prober {
         };
         let engine = Arc::new(Engine::new(plan, opts)?);
         engine.stop_on_ctrl_c();
+        engine.stop_at_deadline();
         Ok(Prober { engine })
     }
 
