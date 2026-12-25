@@ -24,13 +24,15 @@ pub struct Harvest {
 
 /// At most this many sitemaps are read, the default one included.
 const MAX_SITEMAPS: usize = 5;
+/// At most this many are asked for, those that are not there included.
+const MAX_SITEMAP_TRIES: usize = 10;
 /// Same-site redirects followed when reading a source.
 const MAX_REDIRECTS: usize = 3;
 const MAX_WORD: usize = 100;
 
 static ATTR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap());
-static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<loc>\s*(.*?)\s*</loc>").unwrap());
+static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<loc>\s*(?:<!\[CDATA\[\s*)?(.*?)\s*(?:\]\]>\s*)?</loc>").unwrap());
 
 /// Link targets in HTML: the values of href, src and action attributes.
 pub fn html_links(body: &str) -> Vec<String> {
@@ -70,6 +72,12 @@ fn origin(url: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}://{}", scheme.to_ascii_lowercase(), rest[..end].to_ascii_lowercase()))
+}
+
+/// An origin without a port that its scheme means anyway: `https://h:443` is `https://h`.
+fn plain_origin(origin: &str) -> &str {
+    let port = if origin.starts_with("https:") { ":443" } else { ":80" };
+    origin.strip_suffix(port).unwrap_or(origin)
 }
 
 /// Removes `.` and `..` parts of a path that starts with `/`.
@@ -121,10 +129,11 @@ pub fn resolve(page: &str, link: &str) -> Option<String> {
         };
         format!("{base}{dir}{link}")
     };
-    if origin(&absolute)? != base {
+    let site = origin(&absolute)?;
+    if plain_origin(&site) != plain_origin(&base) {
         return None;
     }
-    let path = &absolute[base.len()..];
+    let path = &absolute[site.len()..];
     Some(format!("{base}{}", clean_path(if path.is_empty() { "/" } else { path })))
 }
 
@@ -253,7 +262,7 @@ async fn read_sources(page_url: &str, headers: &[(String, String)], opts: &Optio
 
     let mut read = 0;
     let mut i = 0;
-    while i < sitemaps.len() && read < MAX_SITEMAPS {
+    while i < sitemaps.len() && read < MAX_SITEMAPS && i < MAX_SITEMAP_TRIES {
         let url = sitemaps[i].clone();
         i += 1;
         let name = url[base.len()..].to_string();
@@ -274,6 +283,9 @@ async fn read_sources(page_url: &str, headers: &[(String, String)], opts: &Optio
             }
             Err(e) => out.skipped.push((name, e)),
         }
+    }
+    if i < sitemaps.len() {
+        out.skipped.push((format!("{} more sitemaps", sitemaps.len() - i), format!("only {MAX_SITEMAPS} are read")));
     }
     Ok(out)
 }
@@ -480,5 +492,40 @@ mod tests {
         assert_eq!(clean_path("/../../x"), "/x");
         assert_eq!(clean_path("/a/b/"), "/a/b/");
         assert_eq!(clean_path("/a/.."), "/");
+    }
+
+    #[test]
+    fn a_sitemap_with_cdata() {
+        assert_eq!(sitemap_locs("<url><loc><![CDATA[https://h/a?x=1&y=2]]></loc></url>"), ["https://h/a?x=1&y=2"]);
+    }
+
+    #[test]
+    fn the_default_port_is_the_same_site() {
+        assert_eq!(resolve("https://h.test/a/b", "https://h.test:443/c").as_deref(), Some("https://h.test/c"));
+        assert_eq!(resolve("http://h.test:80/a/b", "http://h.test/c").as_deref(), Some("http://h.test:80/c"));
+        assert_eq!(resolve("http://h.test/", "http://h.test:443/c"), None);
+        assert_eq!(resolve("http://h.test:80/a/b", "c").as_deref(), Some("http://h.test:80/a/c"));
+    }
+
+    /// Only the sitemaps that could be read were counted, so an index full of dead links
+    /// was asked for to the end.
+    #[test]
+    fn sitemaps_that_are_not_there_count_too() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let index: String = (0..300).map(|i| format!("<sitemap><loc>{base}/s{i}.xml</loc></sitemap>")).collect();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut b = [0; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let (status, body) =
+                    if b[..n].starts_with(b"GET /sitemap.xml ") { ("200 OK", index.as_str()) } else { ("404 Not Found", "") };
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let h = collect_blocking(&format!("{base}/"), &[], &Options::default(), &[]).unwrap();
+        assert!(h.requests < 30, "{} requests", h.requests);
     }
 }

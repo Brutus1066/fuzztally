@@ -22,7 +22,7 @@ impl Prober {
         let plan = Plan {
             template: crate::request::Template { method: "GET".into(), url: "http://localhost/".into(), headers: vec![], body: None },
             specs: vec![spec],
-            lists: vec![crate::wordlist::Wordlist { words: vec![], duplicates_removed: 0 }],
+            lists: vec![crate::wordlist::Wordlist { words: vec![], duplicates_removed: 0, gaps: 0 }],
             combos: crate::wordlist::Combos::new(vec![0], crate::wordlist::Mode::Clusterbomb),
             total: 0,
             warnings: vec![],

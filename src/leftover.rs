@@ -49,8 +49,8 @@ impl Leftover {
     }
 }
 
-/// Names one file may give. More are left out.
-pub const MAX_NAMES: usize = 5000;
+/// Names one file may give: about what fits in the 4 MB that are read.
+pub const MAX_NAMES: usize = 50_000;
 
 /// Reads `body` if it is a leftover file. Told by content, so a page that merely answers at
 /// that address is none.
@@ -95,13 +95,15 @@ pub fn base(kind: Kind, url: &str) -> Option<String> {
 /// A plain relative path: nothing that climbs out, and nothing a path does not hold.
 fn is_path(n: &str) -> bool {
     !n.is_empty()
-        && n.len() <= 400
+        && n.len() <= MAX_NAME
         && !n.starts_with('/')
         && !n.contains(['\\', '\u{fffd}'])
         && !n.chars().any(char::is_control)
         && n.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+/// The longest name that is asked for.
+const MAX_NAME: usize = 400;
 /// Records read from one `.DS_Store`, and the longest path in a Git index. Real files stay
 /// far below; a file made to waste time or memory stops here.
 const MAX_RECORDS: usize = 100_000;
@@ -177,7 +179,8 @@ fn ds_node(node: &[u8], todo: &mut Vec<usize>, names: &mut Vec<String>) -> Optio
             todo.push(be32(node, at)?);
             at += 4;
         }
-        let len = be32(node, at)?.checked_mul(2)?;
+        // many blocks can be the same bytes, so a long name could be kept many times over
+        let len = be32(node, at).filter(|units| *units <= MAX_NAME)? * 2;
         let name = node.get(at + 4..(at + 4).checked_add(len)?)?;
         at += 4 + len;
         let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
@@ -199,12 +202,15 @@ fn ds_node(node: &[u8], todo: &mut Vec<usize>, names: &mut Vec<String>) -> Optio
 
 /// The tracked paths in a Git index, versions 2 to 4.
 fn git_index(b: &[u8]) -> Vec<String> {
-    let mut names = Vec::new();
-    let _ = git_entries(b, &mut names);
+    // the file does not say how long its ids are: SHA-1, or SHA-256
+    let (mut names, mut other) = (Vec::new(), Vec::new());
+    if git_entries(b, 20, &mut names).is_none() && git_entries(b, 32, &mut other).is_some() {
+        return other;
+    }
     names
 }
 
-fn git_entries(b: &[u8], names: &mut Vec<String>) -> Option<()> {
+fn git_entries(b: &[u8], id_len: usize, names: &mut Vec<String>) -> Option<()> {
     let version = be32(b, 4)?;
     let count = be32(b, 8)?;
     if !(2..=4).contains(&version) {
@@ -214,10 +220,11 @@ fn git_entries(b: &[u8], names: &mut Vec<String>) -> Option<()> {
     let mut previous: Vec<u8> = Vec::new();
     for _ in 0..count {
         let start = at;
-        let flags = u16::from_be_bytes(b.get(at + 60..at + 62)?.try_into().ok()?);
-        // 62 bytes with a SHA-1. A repository with SHA-256 ids has longer entries, and its
-        // names would come out as nonsense: they are refused by `is_path` or not found.
-        at += if version >= 3 && flags & 0x4000 != 0 { 64 } else { 62 };
+        at += 40 + id_len + 2;
+        let flags = u16::from_be_bytes(b.get(at - 2..at)?.try_into().ok()?);
+        if version >= 3 && flags & 0x4000 != 0 {
+            at += 2;
+        }
         if version == 4 {
             // names share their start with the one before: how many bytes to drop, then the rest
             let mut drop = 0usize;
@@ -236,7 +243,8 @@ fn git_entries(b: &[u8], names: &mut Vec<String>) -> Option<()> {
         }
         let len = b.get(at..)?.iter().position(|&x| x == 0)?;
         previous.extend_from_slice(&b[at..at + len]);
-        if previous.len() > MAX_PATH {
+        // the flags hold the length of the name too, up to 4095
+        if previous.len() > MAX_PATH || usize::from(flags & 0xfff) != previous.len().min(0xfff) {
             return None;
         }
         at += len;
@@ -301,7 +309,7 @@ fn cvs_entries(b: &[u8]) -> Option<Vec<String>> {
 
 /// The plain paths in a `.gitignore`; patterns name nothing that can be asked for.
 fn ignored(b: &[u8]) -> Option<Vec<String>> {
-    let text = std::str::from_utf8(b).ok()?;
+    let text = std::str::from_utf8(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).ok()?;
     if text.trim_start().starts_with(['<', '{']) {
         return None;
     }
@@ -411,12 +419,13 @@ mod tests {
     #[test]
     fn a_git_index_made_to_fill_memory_is_given_up() {
         let mut b = b"DIRC\0\0\0\x04\0\x01\0\0".to_vec();
-        for _ in 0..60_000 {
-            b.extend([0; 62]);
+        for i in 0..60_000u32 {
+            b.extend([0; 60]);
+            b.extend((63 * (i + 1)).min(0xfff).to_be_bytes()[2..].iter());
             b.extend(b"\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0");
         }
         let mut names = Vec::new();
-        assert_eq!(git_entries(&b, &mut names), None);
+        assert_eq!(git_entries(&b, 20, &mut names), None);
         assert!(names.len() < 100, "{}", names.len());
     }
 
@@ -468,5 +477,124 @@ mod tests {
                 read(url, &b);
             }
         }
+    }
+
+    /// Many blocks can be the same bytes, and those can hold one very long name.
+    #[test]
+    fn a_ds_store_with_very_long_names_does_not_fill_the_memory() {
+        const NAME: usize = 1_000_000;
+        const BLOCKS: u32 = 300; // a file under 4 MB has room for 60,000 and more
+        let (start, root, table) = (0x2f_0000u32, 0x28_0000u32, 0x30_0000u32);
+        let mut b = b"\0\0\0\x01Bud1".to_vec();
+        b.extend(table.to_be_bytes());
+        b.resize(4 + table as usize, 0);
+        let mut put = |at: u32, bytes: &[u8]| b[4 + at as usize..4 + at as usize + bytes.len()].copy_from_slice(bytes);
+        put(start, &1u32.to_be_bytes());
+        // block 1 names all the others as its children
+        let mut node = [2u32.to_be_bytes(), (BLOCKS - 3).to_be_bytes()].concat();
+        for child in 3..BLOCKS {
+            node.extend([&child.to_be_bytes()[..], &[0, 0, 0, 1, 0, b'a'], b"Ilocbool\0"].concat());
+        }
+        put(root, &node);
+        // and those are all this one, at 0x20
+        let mut node = [0u32.to_be_bytes(), 1u32.to_be_bytes(), (NAME as u32).to_be_bytes()].concat();
+        node.extend([0, b'a'].repeat(NAME));
+        node.extend(b"Ilocbool\0");
+        put(0x20, &node);
+        b.extend(BLOCKS.to_be_bytes());
+        b.extend([0; 4]);
+        for i in 0..BLOCKS.next_multiple_of(256) {
+            let address = match i {
+                0 => start | 5,
+                1 => root | 19,
+                _ => 0x20 | 21,
+            };
+            b.extend(address.to_be_bytes());
+        }
+        b.extend(1u32.to_be_bytes());
+        b.extend(b"\x04DSDB\0\0\0\0");
+        assert!(b.len() < 4 << 20);
+        let mut names = Vec::new();
+        let _ = ds_tree(&b, &mut names);
+        let held: usize = names.iter().map(String::len).sum();
+        assert!(names.iter().any(|n| n == "a"), "the tree was not read");
+        assert!(held < 1 << 20, "{held} bytes of names from a file of {}", b.len());
+    }
+
+    /// Many cells of a page can be the same bytes, and those can hold one very long text.
+    #[test]
+    fn a_subversion_database_with_very_long_paths_does_not_fill_the_memory() {
+        const PAGE: usize = 65_536;
+        let varint = |n: u32| [(n >> 14) as u8 | 0x80, (n >> 7) as u8 | 0x80, n as u8 & 0x7f];
+        let mut b = b"SQLite format 3\0\0\x01".to_vec(); // pages of 65,536 bytes
+        b.resize(2 * PAGE, 0);
+        b[59] = 1; // UTF-8
+        // page 1: the schema, with one row for the table NODES, whose tree is page 2
+        let sql = b"CREATE TABLE nodes (local_relpath TEXT)";
+        let mut row = vec![6, 23, 23, 23, 1, 13 + 2 * sql.len() as u8];
+        row.extend(b"tablenodesnodes\x02");
+        row.extend(sql);
+        let cell = [&[row.len() as u8, 1][..], &row].concat();
+        b[100] = 13;
+        b[104] = 1;
+        b[108..110].copy_from_slice(&1000u16.to_be_bytes());
+        b[1000..1000 + cell.len()].copy_from_slice(&cell);
+        // page 2: 10,000 cells, all at one place
+        const CELLS: u16 = 10_000;
+        const TEXT: u32 = 45_000;
+        b[PAGE] = 13;
+        b[PAGE + 3..PAGE + 5].copy_from_slice(&CELLS.to_be_bytes());
+        for i in 0..CELLS as usize {
+            b[PAGE + 8 + 2 * i..PAGE + 10 + 2 * i].copy_from_slice(&20_100u16.to_be_bytes());
+        }
+        let cell = [&varint(TEXT + 4)[..], &[1, 4], &varint(13 + 2 * TEXT), &vec![b'a'; TEXT as usize]].concat();
+        b[PAGE + 20_100..PAGE + 20_100 + cell.len()].copy_from_slice(&cell);
+        let texts = sqlite::texts(&b, "nodes", "local_relpath", MAX_NAMES * 2);
+        let held: usize = texts.iter().map(String::len).sum();
+        assert!(held < 50 << 20, "{held} bytes of names from a file of {}", b.len());
+    }
+
+    /// `wc_overflow.db` was made by SQLite with the columns of Subversion's NODES table and
+    /// pages of 1,024 bytes, the default of SQLite before 3.12. Rows with long properties
+    /// go on in overflow pages.
+    #[test]
+    fn a_subversion_path_that_goes_on_in_an_overflow_page() {
+        let mut names = names("http://h/.svn/wc.db", include_bytes!("../tests/fixtures/wc_overflow.db"));
+        names.sort();
+        let long = "application/modules/administration/controllers/reports/quarterly/export-of-all-customers.php";
+        let mut want = vec!["index.php".to_string(), long.into(), "short.php".into()];
+        want.extend((0..12).map(|i| format!("application/modules/administration/controllers/reports/quarterly/export-number-{i:02}.php")));
+        want.sort();
+        assert_eq!(names, want);
+    }
+
+    /// Written by `git init --object-format=sha256`.
+    #[test]
+    fn a_git_index_with_sha256_ids() {
+        for file in
+            [&include_bytes!("../tests/fixtures/git_index_sha256")[..], &include_bytes!("../tests/fixtures/git_index_sha256_v4")[..]]
+        {
+            assert_eq!(names("http://h/.git/index", file), ["a.txt", "app/config/secret-keys.php", "app/db.php", "index.php"]);
+        }
+    }
+
+    /// Windows editors put a mark in front of the first line; Git skips it.
+    #[test]
+    fn an_ignore_file_with_a_byte_order_mark() {
+        assert_eq!(names("http://h/.gitignore", b"\xef\xbb\xbf/secret-config.php\nbackup/\n"), ["secret-config.php", "backup"]);
+        assert_eq!(read("http://h/.gitignore", b"\xef\xbb\xbf<html>\n<body>\n</body>\n</html>"), None);
+    }
+
+    /// No name goes missing without a word: a repository can hold more than 5,000 files.
+    #[test]
+    fn a_large_git_index() {
+        let mut b = b"DIRC\0\0\0\x02".to_vec();
+        b.extend(6000u32.to_be_bytes());
+        for i in 0..6000 {
+            b.extend([0; 61]);
+            b.push(8); // the length of the name
+            b.extend(format!("f{i:05}.x\0\0").bytes()); // 72 bytes in all
+        }
+        assert_eq!(names("http://h/.git/index", &b).len(), 6000);
     }
 }

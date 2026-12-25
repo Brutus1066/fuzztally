@@ -62,12 +62,11 @@ fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
 }
 
 /// Reads the wordlist given as `-` from standard input.
-fn stdin_list(ignore_comments: bool) -> Result<Wordlist, String> {
+fn stdin_list(ignore_comments: bool, keep_repeats: bool) -> Result<Wordlist, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::io::stdin().read_to_end(&mut bytes).map_err(|e| format!("cannot read the wordlist from standard input: {e}"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let list = wordlist::parse(text.strip_prefix('\u{feff}').unwrap_or(&text), ignore_comments);
+    let list = wordlist::parse(&wordlist::decode(&bytes), ignore_comments, keep_repeats);
     if list.words.is_empty() {
         return Err("the wordlist on standard input (-w -) has no words".into());
     }
@@ -245,20 +244,34 @@ fn load_lists(
     let (extensions, ext_list) = extensions_for(args, specs)?;
     let encoders = encoders_for(args, specs)?;
     let mut lists = Vec::new();
+    let pairs = args.mode == wordlist::Mode::Pitchfork;
     for (i, s) in specs.iter_mut().enumerate() {
         let mut l = if s.path == "-" {
             s.path = "standard input".into();
-            stdin_list(args.ignore_comments)?
+            stdin_list(args.ignore_comments, pairs)?
         } else if let Some(built_in) = crate::lists::get(&s.path) {
-            Wordlist { words: built_in?, duplicates_removed: 0 }
+            Wordlist { words: built_in?, duplicates_removed: 0, gaps: 0 }
         } else {
             let found = wordlist::locate(&s.path);
             if let Some(from) = &found.note {
                 warnings.push(from.clone());
             }
             s.path = found.path;
-            wordlist::load(&s.path, args.ignore_comments)?
+            wordlist::load(&s.path, args.ignore_comments, pairs)?
         };
+        let changed = l.words.iter().filter(|w| w.contains('\u{fffd}')).count();
+        if changed > 0 {
+            warnings.push(format!(
+                "{}: {changed} words are not UTF-8 text and cannot be sent as written; save the list as UTF-8, or write the bytes as %E9",
+                s.path
+            ));
+        }
+        if pairs && l.gaps > 0 {
+            warnings.push(format!(
+                "{}: {} blank or comment lines were skipped, so the words after them pair with an earlier line of the other lists",
+                s.path, l.gaps
+            ));
+        }
         if l.duplicates_removed > 0 {
             warnings.push(format!("{}: {} repeated lines removed, {} words kept", s.path, l.duplicates_removed, l.words.len()));
         }
@@ -270,7 +283,7 @@ fn load_lists(
         if let Some(encs) = &encoders[i] {
             let mut seen = std::collections::HashSet::new();
             let before = l.words.len();
-            l.words = l.words.iter().map(|w| crate::encode::apply_all(encs, w)).filter(|w| seen.insert(w.clone())).collect();
+            l.words = l.words.iter().map(|w| crate::encode::apply_all(encs, w)).filter(|w| pairs || seen.insert(w.clone())).collect();
             if l.words.len() < before {
                 warnings.push(format!(
                     "--encode: {} words of {} became the same as another word and are sent once",
@@ -547,7 +560,7 @@ fn after_slash(url: &str, name: &str) -> bool {
 }
 
 /// Decodes `%XX` escapes; anything else is kept as it is.
-fn percent_decoded(s: &str) -> Vec<u8> {
+pub(crate) fn percent_decoded(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -640,7 +653,7 @@ impl Plan {
     /// Adds `words` to the end of list `list` and updates the combinations.
     /// Words that would not be sent as written are left out and returned.
     pub fn add_words(&mut self, list: usize, words: &[String]) -> Result<Vec<String>, String> {
-        let mut extra = Wordlist { words: words.to_vec(), duplicates_removed: 0 };
+        let mut extra = Wordlist { words: words.to_vec(), duplicates_removed: 0, gaps: 0 };
         let one = [self.specs[list].clone()];
         let c = clean_lists(&self.template.url, &one, std::slice::from_mut(&mut extra), wordlist::Mode::Clusterbomb, false);
         let have: std::collections::HashSet<String> = self.lists[list].words.iter().cloned().collect();
@@ -680,7 +693,7 @@ mod tests {
     }
 
     fn list(words: &[&str]) -> Wordlist {
-        Wordlist { words: words.iter().map(|w| w.to_string()).collect(), duplicates_removed: 0 }
+        Wordlist { words: words.iter().map(|w| w.to_string()).collect(), duplicates_removed: 0, gaps: 0 }
     }
 
     fn sendable(url: &str, word: &str) -> bool {

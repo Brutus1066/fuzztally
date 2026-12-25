@@ -30,6 +30,15 @@ pub struct Target {
     /// Path and query exactly as in the URL, except that bytes a request line cannot hold
     /// (space, controls, non-ASCII) are percent-encoded.
     pub path: String,
+    /// The name and password of `https://user:pass@host/`, as an `Authorization` header.
+    pub login: Option<String>,
+}
+
+/// `user:pass` from a URL as the normal client sends it.
+fn basic_login(info: &str) -> String {
+    let (user, password) = info.split_once(':').unwrap_or((info, ""));
+    let plain = [&crate::prepare::percent_decoded(user)[..], b":", &crate::prepare::percent_decoded(password)].concat();
+    format!("Basic {}", crate::encode::base64(&plain, b'+', b'/', true))
 }
 
 impl Target {
@@ -59,8 +68,8 @@ pub fn split(url: &str) -> Result<Target, String> {
     };
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let (auth, tail) = rest.split_at(end);
-    // user info is not sent
-    let auth = auth.rsplit_once('@').map_or(auth, |(_, a)| a);
+    // user info is no part of the Host header
+    let (login, auth) = auth.rsplit_once('@').map_or((None, auth), |(info, a)| (Some(basic_login(info)), a));
     let (host, port) = if let Some(inner) = auth.strip_prefix('[') {
         let (h, after) = inner.split_once(']').ok_or("an IPv6 host needs a closing ]")?;
         let port = after.strip_prefix(':');
@@ -71,9 +80,14 @@ pub fn split(url: &str) -> Result<Target, String> {
             None => (auth.to_string(), None),
         }
     };
-    if host.is_empty() {
-        return Err(format!("'{url}' has no host"));
+    if host.is_empty() || host.contains(|c: char| c.is_control() || c.is_whitespace()) {
+        return Err(format!("'{url}' has no host, or one with a space or line break in it"));
     }
+    // a name with other letters goes out in its ASCII form (xn--...)
+    let host = match reqwest::Url::parse(&format!("http://{host}/")) {
+        Ok(u) if !host.is_ascii() => u.host_str().unwrap_or(&host).to_string(),
+        _ => host,
+    };
     let port = match port {
         Some(p) => p.parse::<u16>().map_err(|_| format!("'{p}' is not a port"))?,
         None if tls => 443,
@@ -86,7 +100,7 @@ pub fn split(url: &str) -> Result<Target, String> {
     // the fragment is not part of a request target in practice, but a word that holds a
     // '#' is wanted on the wire: it stays
     path = encode_target(&path);
-    Ok(Target { tls, host, port, authority, path })
+    Ok(Target { tls, host, port, authority, path, login })
 }
 
 /// Percent-encodes only what cannot appear in a request line.
@@ -113,6 +127,8 @@ pub fn needs_raw(url: &str) -> bool {
         s == "." || s == ".."
     };
     path.split('/').any(decoded_dot) || path_and_query.contains(['#', '\\']) || url.contains(['\t', '\r', '\n'])
+        // cut off by the parser
+        || url.ends_with(|c: char| c <= ' ')
 }
 
 /// A certificate check that accepts anything (`--insecure`).
@@ -182,6 +198,9 @@ pub fn encode_request(req: &Request, t: &Target, user_agent: &str) -> Result<Vec
     let has = |name: &str| req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     if !has("host") {
         head.push_str(&format!("Host: {}\r\n", t.authority));
+    }
+    if let Some(login) = t.login.as_ref().filter(|_| !has("authorization")) {
+        head.push_str(&format!("Authorization: {login}\r\n"));
     }
     for (k, v) in &req.headers {
         if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
@@ -600,6 +619,43 @@ mod tests {
             let req = Request { method: "GET".into(), url: url.clone(), headers: vec![], body: None };
             let r = send(&req, &split(&url).unwrap(), true, Duration::from_secs(3), 4096, "t").await;
             assert_eq!(r.is_ok(), ok, "{r:?}");
+        }
+    }
+
+    /// `https://user:pass@host/`: the normal client logs in with it, so this sender must too.
+    #[tokio::test]
+    async fn a_name_and_password_in_the_url_are_sent_like_the_normal_client_sends_them() {
+        let auth = |got: Vec<u8>| {
+            let text = String::from_utf8(got).unwrap().to_ascii_lowercase();
+            text.lines().find_map(|l| l.strip_prefix("authorization: ").map(str::to_string))
+        };
+        let (port, h) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        crate::engine::build_client(&Default::default(), None)
+            .unwrap()
+            .get(format!("http://us%40er:pa%3Ass@127.0.0.1:{port}/x"))
+            .send()
+            .await
+            .unwrap();
+        let normal = auth(h.await.unwrap());
+        assert!(normal.is_some());
+        let (port, h) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        let url = format!("http://us%40er:pa%3Ass@127.0.0.1:{port}/a/../x");
+        let req = Request { method: "GET".into(), url: url.clone(), headers: vec![], body: None };
+        send(&req, &split(&url).unwrap(), false, Duration::from_secs(3), 4096, "t").await.unwrap();
+        assert_eq!(auth(h.await.unwrap()), normal);
+    }
+
+    #[test]
+    fn a_host_name_with_other_letters() {
+        let t = split("http://b\u{fc}cher.test/../x").unwrap();
+        assert_eq!((t.host.as_str(), t.authority.as_str()), ("xn--bcher-kva.test", "xn--bcher-kva.test"));
+    }
+
+    /// The parser cuts these off the end of a URL.
+    #[test]
+    fn spaces_and_controls_at_the_end_need_the_raw_sender() {
+        for u in ["http://h/admin ", "http://h/admin\u{1}"] {
+            assert!(needs_raw(u), "{u:?}");
         }
     }
 }

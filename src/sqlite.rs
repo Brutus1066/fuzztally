@@ -10,6 +10,11 @@ const MAX_PAGES: usize = 20_000;
 const MAX_ROWS: usize = 100_000;
 /// A column further back than this is not looked for.
 const MAX_COLUMN: usize = 64;
+/// Bytes of a row that are put together from overflow pages. A path sits near the front.
+const MAX_ROW: usize = 16 << 10;
+/// The longest text taken from a row: paths, and the statement that made the table.
+const MAX_TEXT: usize = 1024;
+const MAX_SQL: usize = MAX_ROW;
 
 struct Db<'a> {
     bytes: &'a [u8],
@@ -53,8 +58,9 @@ fn serial_len(t: u64) -> usize {
     }
 }
 
-/// Column `n` of a record, if it is a text that lies within this page's part of it.
-fn text_column(record: &[u8], n: usize) -> Option<String> {
+/// Column `n` of a record, if it is a text of at most `max` bytes that lies within the part
+/// of it that was read.
+fn text_column(record: &[u8], n: usize, max: usize) -> Option<String> {
     let (header_len, first) = varint(record)?;
     let header = record.get(first..usize::try_from(header_len).ok()?)?;
     let mut body = usize::try_from(header_len).ok()?;
@@ -64,7 +70,7 @@ fn text_column(record: &[u8], n: usize) -> Option<String> {
         at += used;
         let len = serial_len(t);
         if column == n {
-            let is_text = t >= 13 && t % 2 == 1;
+            let is_text = t >= 13 && t % 2 == 1 && len <= max;
             let text = record.get(body..body.checked_add(len)?)?;
             return is_text.then(|| String::from_utf8_lossy(text).into_owned());
         }
@@ -140,15 +146,36 @@ impl<'a> Db<'a> {
             let (size, a) = varint(cell)?;
             let (_rowid, b) = varint(cell.get(a..)?)?;
             let record = cell.get(a + b..)?;
-            if !row(&record[..self.local_part(size).min(record.len())]) {
+            let local = self.local_part(size);
+            let here = &record[..local.min(record.len())];
+            // the rest of a long row is on a chain of overflow pages, named right after it
+            let whole = be32(record, local).filter(|_| (local as u64) < size && here.len() < MAX_ROW).map(|next| {
+                let mut whole = here.to_vec();
+                self.overflow(next, size, &mut whole);
+                whole
+            });
+            if !row(whole.as_deref().unwrap_or(here)) {
                 return Some(false);
             }
         }
         Some(true)
     }
 
+    /// Adds the overflow pages from `next` on to `row`, up to `size` or [`MAX_ROW`] bytes.
+    fn overflow(&self, mut next: usize, size: u64, row: &mut Vec<u8>) {
+        let want = usize::try_from(size).unwrap_or(usize::MAX).min(MAX_ROW);
+        // every page adds at least 253 bytes, so a chain that is a ring ends too
+        while row.len() < want
+            && let Some(page) = self.page(next)
+        {
+            let part = &page[4..self.usable];
+            row.extend_from_slice(&part[..part.len().min(want - row.len())]);
+            next = be32(page, 0).unwrap_or(0);
+        }
+    }
+
     /// How much of a record of `size` bytes is on the page itself; the rest is on overflow
-    /// pages, which are not read: a path sits at the front of its row.
+    /// pages.
     fn local_part(&self, size: u64) -> usize {
         let max = self.usable.saturating_sub(35);
         let size = usize::try_from(size).unwrap_or(usize::MAX);
@@ -200,9 +227,9 @@ pub fn texts(bytes: &[u8], table: &str, column: &str, limit: usize) -> Vec<Strin
     // the schema table: type, name, tbl_name, rootpage, sql
     db.rows(1, &mut |r| {
         if found.is_none()
-            && text_column(r, 0).as_deref() == Some("table")
-            && text_column(r, 1).is_some_and(|n| n.eq_ignore_ascii_case(table))
-            && let (Some(root), Some(sql)) = (int_column(r, 3), text_column(r, 4))
+            && text_column(r, 0, 16).as_deref() == Some("table")
+            && text_column(r, 1, 64).is_some_and(|n| n.eq_ignore_ascii_case(table))
+            && let (Some(root), Some(sql)) = (int_column(r, 3), text_column(r, 4, MAX_SQL))
         {
             found = column_names(&sql).iter().take(MAX_COLUMN).position(|c| c == column).map(|i| (root, i));
         }
@@ -211,7 +238,7 @@ pub fn texts(bytes: &[u8], table: &str, column: &str, limit: usize) -> Vec<Strin
     if let Some((root, i)) = found {
         db.rows(root, &mut |r| {
             if out.len() < limit
-                && let Some(t) = text_column(r, i)
+                && let Some(t) = text_column(r, i, MAX_TEXT)
             {
                 out.push(t);
             }

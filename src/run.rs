@@ -406,7 +406,7 @@ fn plan_for(plan: &Plan, job: &Job) -> Plan {
     p.template.url = job.url.clone();
     p.warnings.clear();
     if let Some(words) = &job.words {
-        p.lists = vec![Wordlist { words: words.clone(), duplicates_removed: 0 }];
+        p.lists = vec![Wordlist { words: words.clone(), duplicates_removed: 0, gaps: 0 }];
         p.combos = Combos::new(vec![words.len()], p.combos.mode());
         p.total = words.len();
     }

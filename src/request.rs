@@ -69,8 +69,10 @@ pub fn parse_raw(text: &str, scheme: &str) -> Result<(Template, Vec<String>), St
     };
     let mut lines = head.lines().map(|l| l.trim_end_matches('\r'));
     let first = lines.find(|l| !l.trim().is_empty()).ok_or("the request file is empty")?;
-    let mut parts = first.split_whitespace();
-    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+    // the target is all between the method and the version: some tools save it with spaces
+    let line = first.trim();
+    let line = line.rsplit_once(char::is_whitespace).filter(|(_, v)| v.starts_with("HTTP/")).map_or(line, |(l, _)| l.trim_end());
+    let Some((method, target)) = line.split_once(char::is_whitespace).map(|(m, t)| (m, t.trim_start())) else {
         return Err(format!("the first line '{first}' is not a request line like 'GET /path HTTP/1.1'"));
     };
     let mut headers = Vec::new();
@@ -171,5 +173,11 @@ mod tests {
         assert!(parse_raw("GET /x HTTP/1.1\nAccept: */*\n", "https").unwrap_err().contains("no Host header"));
         assert!(parse_raw("GET x HTTP/1.1\nHost: h\n", "https").unwrap_err().contains("must start with /"));
         assert!(parse_raw("GET /x HTTP/1.1\nnot a header\n", "https").unwrap_err().contains("in the request file"));
+    }
+
+    #[test]
+    fn a_space_in_the_request_target() {
+        let (t, _) = parse_raw("GET /old site/TALLY?q=a b HTTP/1.1\r\nHost: h.test\r\n\r\n", "http").unwrap();
+        assert_eq!(t.url, "http://h.test/old site/TALLY?q=a b");
     }
 }

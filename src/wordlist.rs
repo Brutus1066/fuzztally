@@ -18,6 +18,8 @@ pub struct Wordlist {
     pub words: Vec<String>,
     /// Lines dropped because an identical line came earlier.
     pub duplicates_removed: usize,
+    /// Blank lines and comments skipped before the last word.
+    pub gaps: usize,
 }
 
 #[derive(Debug)]
@@ -43,31 +45,49 @@ impl fmt::Display for WordlistError {
 
 impl std::error::Error for WordlistError {}
 
+/// The text of a file: UTF-8, or UTF-16 if it starts with that mark (PowerShell 5 writes
+/// lists that way). Bytes that are not text become U+FFFD.
+pub fn decode(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Parses wordlist text: one word per line, trailing `\r` removed, blank lines skipped,
 /// repeated lines kept once (first position wins). With `ignore_comments`, lines starting
-/// with `#` are skipped too.
-pub fn parse(text: &str, ignore_comments: bool) -> Wordlist {
+/// with `#` are skipped too. With `keep_repeats` (pitchfork) repeated lines stay, because
+/// each line belongs to the line of the same number in the other lists.
+pub fn parse(text: &str, ignore_comments: bool, keep_repeats: bool) -> Wordlist {
     let mut seen = HashSet::new();
     let mut words = Vec::new();
     let mut duplicates_removed = 0;
+    let (mut skipped, mut gaps) = (0, 0);
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() || (ignore_comments && line.starts_with('#')) {
+            skipped += 1;
             continue;
         }
-        if seen.insert(line.to_string()) {
+        gaps = skipped;
+        if keep_repeats || seen.insert(line.to_string()) {
             words.push(line.to_string());
         } else {
             duplicates_removed += 1;
         }
     }
-    Wordlist { words, duplicates_removed }
+    Wordlist { words, duplicates_removed, gaps }
 }
 
-pub fn load(path: &str, ignore_comments: bool) -> Result<Wordlist, WordlistError> {
+pub fn load(path: &str, ignore_comments: bool, keep_repeats: bool) -> Result<Wordlist, WordlistError> {
     let bytes = fs::read(path).map_err(|source| WordlistError::Read { path: path.to_string(), source })?;
-    let text = String::from_utf8_lossy(&bytes);
-    let list = parse(text.strip_prefix('\u{feff}').unwrap_or(&text), ignore_comments);
+    let list = parse(&decode(&bytes), ignore_comments, keep_repeats);
     if list.words.is_empty() {
         return Err(WordlistError::Empty { path: path.to_string() });
     }
@@ -193,20 +213,20 @@ mod tests {
 
     #[test]
     fn parse_dedupes_and_trims() {
-        let l = parse("a\r\nb\n\na\n#c\nb\n", false);
+        let l = parse("a\r\nb\n\na\n#c\nb\n", false, false);
         assert_eq!(l.words, vec!["a", "b", "#c"]);
         assert_eq!(l.duplicates_removed, 2);
     }
 
     #[test]
     fn parse_ignores_comments_on_request() {
-        let l = parse("#c\na\n", true);
+        let l = parse("#c\na\n", true, false);
         assert_eq!(l.words, vec!["a"]);
     }
 
     #[test]
     fn keeps_spaces_inside_words() {
-        let l = parse(" a b \n", false);
+        let l = parse(" a b \n", false, false);
         assert_eq!(l.words, vec![" a b "]);
     }
 
@@ -260,12 +280,25 @@ mod tests {
 
     #[test]
     fn a_missing_relative_list_names_the_folders() {
-        let e = load("nowhere/x.txt", false).unwrap_err().to_string();
+        let e = load("nowhere/x.txt", false, false).unwrap_err().to_string();
         assert!(e.contains("SECLISTS"), "{e}");
     }
 
     #[test]
     fn load_missing_file_errors() {
-        assert!(matches!(load("definitely-not-here.txt", false), Err(WordlistError::Read { .. })));
+        assert!(matches!(load("definitely-not-here.txt", false, false), Err(WordlistError::Read { .. })));
+    }
+
+    /// PowerShell 5 writes `>` and Out-File as UTF-16.
+    #[test]
+    fn a_utf_16_list() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("w.txt");
+        for big in [false, true] {
+            let units = "\u{feff}admin\r\n\u{fc}ben\r\n".encode_utf16();
+            let bytes: Vec<u8> = units.flat_map(|u| if big { u.to_be_bytes() } else { u.to_le_bytes() }).collect();
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(load(p.to_str().unwrap(), false, false).unwrap().words, ["admin", "\u{fc}ben"]);
+        }
     }
 }

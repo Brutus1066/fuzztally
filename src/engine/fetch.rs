@@ -218,12 +218,16 @@ impl Engine {
         };
         self.gate.ok();
         self.challenge_streak.store(0, Ordering::Relaxed);
+        let leftover = if status == 200 { crate::leftover::read(url, &body) } else { None };
+        if leftover.is_some() && body.len() >= self.opts.max_body {
+            self.warn(format!("{url} is larger than {} MB; only the names in the part that was read are known", self.opts.max_body >> 20));
+        }
         Ok(Response {
             status,
             content_type,
             location,
             raw_len: body.len(),
-            leftover: if status == 200 { crate::leftover::read(url, &body) } else { None },
+            leftover,
             body: String::from_utf8_lossy(&body).into_owned(),
             elapsed_ms: sent.elapsed().as_millis() as u64,
             meta,

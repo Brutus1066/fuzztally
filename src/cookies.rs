@@ -52,20 +52,20 @@ impl Jar {
     /// carries, with any the site has set since taking their place. `None` when there
     /// is nothing to send.
     pub fn header(&self, host: &str, existing: Option<&str>) -> Option<String> {
+        // (name, the cookie as it is sent); one the user gives without a value stays as it is
         let mut pairs: Vec<(String, String)> = existing
             .unwrap_or("")
             .split(';')
-            .filter_map(|p| p.split_once('='))
-            .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
+            .map(|p| (p.split_once('=').map_or(p, |(n, _)| n).trim().to_string(), p.trim().to_string()))
             .filter(|(n, _)| !n.is_empty())
             .collect();
         if let Some(mine) = self.hosts.lock().unwrap().get(host) {
             for (n, v) in mine {
                 pairs.retain(|(pn, _)| pn != n);
-                pairs.push((n.clone(), v.clone()));
+                pairs.push((n.clone(), format!("{n}={v}")));
             }
         }
-        (!pairs.is_empty()).then(|| pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
+        (!pairs.is_empty()).then(|| pairs.into_iter().map(|(_, c)| c).collect::<Vec<_>>().join("; "))
     }
 
     /// How many cookies are held for `host` (for tests and the end-of-run note).
@@ -105,5 +105,10 @@ mod tests {
         assert_eq!(j.header("a.test", None), None);
         j.store("a.test", ["junk", "=nope", "ok=1; Max-Age=60"]);
         assert_eq!(j.header("a.test", None).as_deref(), Some("ok=1"));
+    }
+
+    #[test]
+    fn a_cookie_without_a_value_is_kept() {
+        assert_eq!(Jar::new().header("a.test", Some("flag; a=1")).as_deref(), Some("flag; a=1"));
     }
 }

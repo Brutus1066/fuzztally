@@ -79,7 +79,7 @@ fn url_encode(w: &str) -> String {
     out
 }
 
-fn base64(input: &[u8], c62: u8, c63: u8, pad: bool) -> String {
+pub(crate) fn base64(input: &[u8], c62: u8, c63: u8, pad: bool) -> String {
     let mut table = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789++";
     table[62] = c62;
     table[63] = c63;

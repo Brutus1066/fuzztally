@@ -7,7 +7,7 @@ use crate::harvest::{html_links, resolve};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
-use yaml_rust2::parser::{Event, EventReceiver, Parser};
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// Reply headers that say something about the server.
@@ -62,6 +62,7 @@ const MAX_LINKS: usize = 1000;
 const MAX_FORMS: usize = 10;
 const MAX_NAMES: usize = 40;
 const MAX_ENDPOINTS: usize = 500;
+const MAX_PATH: usize = 500;
 const MAX_TEXT: usize = 120;
 
 fn re(p: &str) -> Regex {
@@ -308,18 +309,46 @@ fn yaml_str<'a>(y: &'a Yaml, key: &str) -> Option<&'a str> {
 /// as YAML, which it is a subset of. Paths are given on this site: the base path of the
 /// description is put in front, whatever host it names.
 pub fn api_endpoints(body: &str) -> Vec<Endpoint> {
-    // cheap test first, and no anchors: a small file of YAML aliases can expand hugely
+    api_endpoints_up_to(body, MAX_ENDPOINTS)
+}
+
+/// The first document of a YAML file, read event by event. The library's own loader calls
+/// itself for every level, so a page of nested lists would end the program; and an alias
+/// is a copy, so a few lines of them can fill the memory. Both make it no document.
+fn first_document(body: &str) -> Option<Yaml> {
+    const MAX_DEPTH: usize = 100;
+    let mut parser = Parser::new_from_str(body);
+    let mut loader = YamlLoader::default();
+    let mut depth = 0usize;
+    loop {
+        let (event, mark) = parser.next_token().ok()?;
+        match event {
+            Event::SequenceStart(..) | Event::MappingStart(..) => depth += 1,
+            Event::SequenceEnd | Event::MappingEnd => depth -= 1,
+            Event::Alias(_) => return None,
+            _ => {}
+        }
+        let last = matches!(event, Event::DocumentEnd | Event::StreamEnd);
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        loader.on_event(event, mark);
+        if last {
+            return loader.documents().first().cloned();
+        }
+    }
+}
+
+/// The same with a limit of the caller's: all of them for a file the user gives.
+pub fn api_endpoints_up_to(body: &str, max: usize) -> Vec<Endpoint> {
+    // cheap test first
     let head: String = body.chars().take(4000).collect();
     if !(head.contains("openapi") || head.contains("swagger")) || !body.contains("paths") {
         return vec![];
     }
     // JSON writes a character outside the first 65,536 as two escapes, which YAML refuses
     let body = SURROGATE.replace_all(body, r"\u003f");
-    if has_yaml_alias(&body) {
-        return vec![];
-    }
-    let Ok(docs) = YamlLoader::load_from_str(&body) else { return vec![] };
-    let Some(doc) = docs.first() else { return vec![] };
+    let Some(doc) = &first_document(&body) else { return vec![] };
     if doc["openapi"].is_badvalue() && doc["swagger"].is_badvalue() {
         return vec![];
     }
@@ -349,8 +378,9 @@ pub fn api_endpoints(body: &str) -> Vec<Endpoint> {
                 .as_vec()
                 .map(|v| v.iter().filter_map(|p| yaml_str(p, "name")).map(clip).take(MAX_NAMES).collect())
                 .unwrap_or_default();
-            if out.len() < MAX_ENDPOINTS {
-                out.push(Endpoint { method: method.to_ascii_uppercase(), path: clip(&full), params });
+            // a path is given whole or not at all: a piece of it is another address
+            if out.len() < max && full.len() <= MAX_PATH && !full.contains(char::is_control) {
+                out.push(Endpoint { method: method.to_ascii_uppercase(), path: full.clone(), params });
             }
         }
     }
@@ -358,19 +388,6 @@ pub fn api_endpoints(body: &str) -> Vec<Endpoint> {
 }
 
 static SURROGATE: LazyLock<Regex> = LazyLock::new(|| re(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}"));
-
-/// Whether the file uses an alias anywhere, as the parser itself sees it.
-fn has_yaml_alias(body: &str) -> bool {
-    struct Aliases(bool);
-    impl EventReceiver for Aliases {
-        fn on_event(&mut self, e: Event) {
-            self.0 |= matches!(e, Event::Alias(_));
-        }
-    }
-    let mut seen = Aliases(false);
-    let _ = Parser::new_from_str(body).load(&mut seen, true);
-    seen.0
-}
 
 /// What the page at `url` names: same-site URLs without query or fragment.
 fn links(url: &str, kind: &str, body: &str, api: &[Endpoint]) -> (Vec<String>, BTreeSet<String>) {

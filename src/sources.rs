@@ -18,6 +18,8 @@ pub struct Paths {
     pub urls: Vec<String>,
     /// How many entries belong to another host.
     pub elsewhere: usize,
+    /// How many entries are no web address.
+    pub unreadable: usize,
 }
 
 /// `example.com` and `www.example.com` count as the same host here: lists mix them.
@@ -32,8 +34,12 @@ pub fn onto(target: &str, entries: impl IntoIterator<Item = String>) -> Paths {
     let Ok(site) = Url::parse(target) else { return out };
     let mut seen = std::collections::HashSet::new();
     for e in entries {
-        let Ok(url) = (if e.starts_with('/') && !e.starts_with("//") { site.join(&e) } else { Url::parse(&e) }) else { continue };
+        let Ok(url) = (if e.starts_with('/') && !e.starts_with("//") { site.join(&e) } else { Url::parse(&e) }) else {
+            out.unreadable += 1;
+            continue;
+        };
         if !matches!(url.scheme(), "http" | "https") {
+            out.unreadable += 1;
             continue;
         }
         if url.host_str().map(bare) != site.host_str().map(bare) {
@@ -61,7 +67,7 @@ pub fn read_list(text: &str) -> Vec<String> {
     {
         return entries.iter().filter_map(|e| e["request"]["url"].as_str()).map(str::to_string).collect();
     }
-    let api = crate::insight::api_endpoints(text);
+    let api = crate::insight::api_endpoints_up_to(text, usize::MAX);
     if !api.is_empty() {
         return api.iter().filter(|e| e.method == "GET").map(|e| crate::insight::filled(&e.path)).collect();
     }
@@ -78,6 +84,7 @@ pub fn read_list(text: &str) -> Vec<String> {
 /// True for a name that means something on the public internet. Any other name is private
 /// to somebody's network, and no archive has seen it.
 fn is_public_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
     let last = host.rsplit('.').next().unwrap_or("");
     host.contains('.')
         && host.parse::<std::net::Ipv4Addr>().is_err()
@@ -91,7 +98,8 @@ fn is_public_name(host: &str) -> bool {
 pub fn archive(target: &str, server: &str, opts: &Options) -> Result<Paths, String> {
     let site = Url::parse(target).map_err(|e| e.to_string())?;
     let host = site.host_str().unwrap_or("");
-    if server == ARCHIVE && !is_public_name(host) {
+    let public_archive = Url::parse(server).is_ok_and(|s| s.host_str().is_some_and(|h| h.trim_end_matches('.').ends_with("archive.org")));
+    if public_archive && !is_public_name(host) {
         return Err(format!("'{host}' is not a public host name, so it was not sent"));
     }
     let url = Url::parse_with_params(
@@ -164,5 +172,33 @@ mod tests {
         assert!(is_public_name("www.example.com"));
         let e = archive("http://127.0.0.1:1/TALLY", ARCHIVE, &Options::default()).unwrap_err();
         assert!(e.contains("was not sent"), "{e}");
+    }
+
+    #[test]
+    fn hidden_names_are_private_in_every_spelling() {
+        assert!(!is_public_name("wiki.corp."));
+        assert!(!is_public_name("localhost."));
+        assert!(is_public_name("www.example.com."));
+        // nothing leaves this machine even when it fails: the proxy is not there
+        let opts = Options { proxy: Some("http://127.0.0.1:1".into()), ..Options::default() };
+        for server in ["https://web.archive.org/", "https://WEB.archive.org", "http://web.archive.org"] {
+            let e = archive("http://wiki.corp/TALLY", server, &opts).unwrap_err();
+            assert!(e.contains("was not sent"), "{server}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_utf_16_list_of_urls() {
+        let bytes: Vec<u8> = "\u{feff}https://h.test/a\r\n/b\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(list(&crate::wordlist::decode(&bytes)), ["https://h.test:8443/a", "https://h.test:8443/b"]);
+    }
+
+    #[test]
+    fn long_and_many_endpoints_of_an_api_description() {
+        let long = format!("/v1/{}/end", "segment/".repeat(20).trim_end_matches('/'));
+        let api = format!(r#"{{"openapi":"3.0.0","paths":{{"{long}":{{"get":{{}}}}}}}}"#);
+        assert_eq!(list(&api), [format!("https://h.test:8443{long}")]);
+        let paths: Vec<String> = (0..700).map(|i| format!(r#""/p{i}":{{"get":{{}}}}"#)).collect();
+        assert_eq!(list(&format!(r#"{{"openapi":"3.0.0","paths":{{{}}}}}"#, paths.join(","))).len(), 700);
     }
 }

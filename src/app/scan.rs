@@ -149,7 +149,7 @@ fn params_list(args: &Args) -> Result<Option<String>, String> {
 fn url_list(args: &Args) -> Result<Vec<String>, String> {
     let Some(path) = &args.url_list else { return Ok(vec![]) };
     let bytes = std::fs::read(path).map_err(|e| format!("--url-list: could not read {path}: {e}"))?;
-    let list = sources::read_list(&String::from_utf8_lossy(&bytes));
+    let list = sources::read_list(&fuzztally::wordlist::decode(&bytes));
     if list.is_empty() { Err(format!("--url-list: {path} has no URLs")) } else { Ok(list) }
 }
 
@@ -334,7 +334,7 @@ fn names_to_follow(args: &Args, plan: &Plan, opts: &Options, listed: &[String], 
     }
     let headers = site_headers(plan);
     let count = |n: usize| plural(n, "path", "paths");
-    let mut elsewhere = 0;
+    let (mut elsewhere, mut unreadable) = (0, 0);
     for t in &plan.targets {
         let page = t.strip_suffix(plan.specs[0].name.as_str()).unwrap_or(t);
         if args.crawl {
@@ -352,6 +352,7 @@ fn names_to_follow(args: &Args, plan: &Plan, opts: &Options, listed: &[String], 
         if !listed.is_empty() {
             let paths = sources::onto(t, listed.iter().cloned());
             elsewhere += paths.elsewhere;
+            unreadable += paths.unreadable;
             follow.seeds.push((JobKind::Listed, paths.urls));
         }
         if args.archive {
@@ -367,6 +368,12 @@ fn names_to_follow(args: &Args, plan: &Plan, opts: &Options, listed: &[String], 
     }
     if elsewhere > 0 {
         eprintln!("note: --url-list: {} on other hosts left out", plural(elsewhere, "URL", "URLs"));
+    }
+    if unreadable > 0 {
+        eprintln!(
+            "note: --url-list: {} no web address and left out",
+            if unreadable == 1 { "1 line is".into() } else { format!("{unreadable} lines are") }
+        );
     }
     (follow, spent)
 }
