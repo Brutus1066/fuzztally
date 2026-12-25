@@ -38,6 +38,8 @@ pub struct Fingerprint {
     pub words: usize,
     pub lines: usize,
     pub simhash: u64,
+    /// Of the whole normalised body: equal only for the same page.
+    pub digest: u64,
 }
 
 /// The page's title as it was sent, on one line and at most 200 characters.
@@ -47,10 +49,15 @@ pub fn title_of(html: &str) -> Option<String> {
 }
 
 impl Fingerprint {
-    pub fn of(r: &Response, words: &[&str]) -> Fingerprint {
+    /// The body as it is compared.
+    pub fn text(r: &Response, words: &[&str]) -> String {
         let cut = cut_forms(&r.body, words);
         let all: Vec<&str> = words.iter().copied().chain(cut.iter().map(String::as_str)).collect();
-        let norm = normalize(&r.body, &all);
+        normalize(&r.body, &all)
+    }
+
+    pub fn of(r: &Response, words: &[&str]) -> Fingerprint {
+        let norm = Fingerprint::text(r, words);
         Fingerprint {
             status: r.status,
             content_type: r.content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase(),
@@ -60,6 +67,7 @@ impl Fingerprint {
             words: norm.split_whitespace().count(),
             lines: norm.lines().count(),
             simhash: simhash(&norm),
+            digest: fnv1a(&norm),
         }
     }
 }

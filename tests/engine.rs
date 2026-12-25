@@ -420,13 +420,13 @@ fn a_stop_during_a_block_page_leaves_its_words_to_resume() {
 }
 
 #[test]
-fn a_hit_never_compared_with_a_random_word_is_not_called_confirmed() {
+fn a_hit_is_compared_later_if_the_random_word_got_no_answer() {
     let s = Server::start(Config::default());
     let opts = Options { concurrency: 1, retries: 1, ..Options::default() };
     let (r, _d) = scan_with(&s, "/hush/", &[], &["real"], opts);
     let hits: Vec<_> = r.found().collect();
     assert_eq!(hits.len(), 1, "{:?}", r.results[0].outcome);
-    assert!(!hits[0].1.confirmed, "the random word for it never got an answer");
+    assert!(hits[0].1.confirmed, "the site answers random words again by the next round");
 }
 
 #[test]

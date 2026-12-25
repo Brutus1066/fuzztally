@@ -200,7 +200,7 @@ impl Engine {
         // or block page it is not an answer from the site, whatever its status.
         let mut early = None;
         if mitigated.is_some() || (challenge::from_cloudflare(server.as_deref()) && matches!(status, 403 | 503)) {
-            let bytes = self.read_any(&mut resp).await?;
+            let bytes = self.unpacked(self.read_any(&mut resp).await?, header("content-encoding").as_deref())?;
             let text = String::from_utf8_lossy(&bytes);
             if let Some(kind) = challenge::detect(status, server.as_deref(), mitigated.as_deref(), &text) {
                 return Err(self.challenged(kind, status));
@@ -218,7 +218,7 @@ impl Engine {
         }
         let body = match early {
             Some(b) => b,
-            None => self.read_any(&mut resp).await?,
+            None => self.unpacked(self.read_any(&mut resp).await?, header("content-encoding").as_deref())?,
         };
         self.gate.ok();
         self.challenge_streak.store(0, Ordering::Relaxed);
@@ -242,6 +242,27 @@ impl Engine {
         match body {
             Body::Net(r) => self.read_body(r).await,
             Body::Done(b) => Ok(std::mem::take(b)),
+        }
+    }
+
+    /// The body as text, where the site sent it compressed. It is not asked to, but some do
+    /// (or `-H "Accept-Encoding: gzip"` asked), and compressed bytes cannot be compared.
+    fn unpacked(&self, body: Vec<u8>, encoding: Option<&str>) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        let limit = self.opts.max_body as u64;
+        let done = match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "identity") => return Ok(body),
+            _ if body.is_empty() => return Ok(body),
+            Some("gzip" | "x-gzip") => flate2::read::MultiGzDecoder::new(&body[..]).take(limit).read_to_end(&mut out),
+            Some("deflate") => flate2::read::ZlibDecoder::new(&body[..]).take(limit).read_to_end(&mut out),
+            Some(other) => return Err(format!("the reply is compressed with '{other}', which cannot be read")),
+        };
+        match done {
+            Ok(_) => Ok(out),
+            // cut at the size limit: what was read is enough to compare
+            Err(_) if body.len() as u64 >= limit && !out.is_empty() => Ok(out),
+            Err(e) => Err(format!("the compressed reply cannot be read: {e}")),
         }
     }
 

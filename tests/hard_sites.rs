@@ -390,11 +390,20 @@ fn a_small_page_in_a_large_layout_is_found() {
     let base = serve(|p| match p {
         "/admin" => layout(&"Orders waiting for a parcel. ".repeat(5)),
         "/old" => layout(&"Prices of the last season, kept for the books. ".repeat(12)),
-        // a short remark that depends on the word is no page
-        "/login" => layout("Sorry, there is no such page. Did you mean <a href=\"/log\">log</a>?"),
+        "/panel" => layout("Three parcels."),
         _ => layout("Sorry, there is no such page."),
     });
-    exact(&format!("{base}/TALLY"), WORDS, &["admin", "old"]);
+    exact(&format!("{base}/TALLY"), WORDS, &["admin", "old", "panel"]);
+}
+
+#[test]
+fn a_remark_on_a_404_page_is_not_a_find() {
+    // on a site that answers 200 for everything this could be a page of its own; a 404 settles it
+    let base = serve(|p| {
+        let remark = if p == "/login" { " Did you mean <a href=\"/log\">log</a>?" } else { "" };
+        layout(&format!("Sorry, there is no such page.{remark}")).map(|(_, h, b)| (404, h, b))
+    });
+    exact(&format!("{base}/TALLY"), WORDS, &[]);
 }
 
 #[test]
@@ -409,4 +418,73 @@ fn a_large_not_found_page_that_varies_is_not_a_find() {
         layout(&format!("Sorry, there is no such page. {}", "They sent it the same day. ".repeat([3, 7, 1, 9, 5, 3, 12][k % 7])))
     });
     exact(&format!("{base}/TALLY"), WORDS, &["panel"]);
+}
+
+/// A site whose requests `from` to `until` get a page that says "blocked".
+fn blocked(from: usize, until: usize, ends_after: Duration) -> String {
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    let since = std::sync::Mutex::new(None);
+    serve(move |p| {
+        let k = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if (from..until).contains(&k) {
+            let start = *since.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+            if start.elapsed() < ends_after {
+                return page(200, "<title>Access denied</title>Your request was blocked.");
+            }
+        }
+        if p == "/admin" || p == "/old" { page(200, format!("<title>{p}</title>The page {p} itself.")) } else { page(404, "Not here.") }
+    })
+}
+
+const LONG: Duration = Duration::from_secs(600);
+
+#[test]
+fn a_block_page_up_during_learning_and_then_gone_hides_nothing() {
+    // the first replies are blocked, by count
+    exact(&format!("{}/TALLY", blocked(0, 5, LONG)), WORDS, &["admin", "old"]);
+}
+
+#[test]
+fn a_block_page_that_starts_during_learning_and_ends_later_hides_nothing() {
+    // every word meets the block page, which the learning has met too
+    exact(&format!("{}/TALLY", blocked(4, usize::MAX, Duration::from_millis(600))), WORDS, &["admin", "old"]);
+}
+
+#[test]
+fn a_block_page_that_starts_during_learning_and_stays_is_named() {
+    let r = scan(&format!("{}/TALLY", blocked(4, usize::MAX, LONG)), WORDS, Options::default());
+    assert_eq!(r.found().count(), 0);
+    assert!(r.warnings.iter().any(|w| w.contains("real pages are missing")), "{:?}", r.warnings);
+}
+
+#[test]
+fn a_hit_whose_comparison_got_no_answer_is_checked_again() {
+    // "found" is also a word of the not-found page, which only a random word's reply can show
+    let left = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    let base = serve(move |p| {
+        use std::sync::atomic::Ordering::SeqCst;
+        if p == "/found" {
+            let _ = left.compare_exchange(usize::MAX, 2, SeqCst, SeqCst);
+        } else if (1..=2).contains(&left.load(SeqCst)) {
+            left.fetch_sub(1, SeqCst);
+            return None;
+        }
+        page(404, "<title>Not Found</title>The page was not found.")
+    });
+    let r = scan(&format!("{base}/TALLY"), &["found"], Options { retries: 1, ..Options::default() });
+    assert_eq!((r.found().count(), r.pending().len()), (0, 0), "{:?}", r.tally());
+}
+
+#[test]
+fn a_hit_never_compared_with_a_random_word_is_not_called_confirmed() {
+    // the random word for a short word has 10 letters, and those never get an answer here
+    let base = serve(|p| match p {
+        "/admin" => page(200, "<title>Admin</title>"),
+        _ if p.len() == 11 => None,
+        _ => page(404, "Not here."),
+    });
+    let r = scan(&format!("{base}/TALLY"), &["admin", "login"], Options { retries: 1, ..Options::default() });
+    let hits: Vec<_> = r.found().collect();
+    assert_eq!((hits.len(), r.pending().len()), (1, 0), "{:?}", r.tally());
+    assert!(!hits[0].1.confirmed);
 }

@@ -303,9 +303,15 @@ impl Report {
     }
 }
 
-/// True for outcomes that deserve another try.
+/// True for outcomes that deserve another try. That includes a hit with a check missing: the
+/// random word it is compared with may have got no answer in a bad moment of the site.
 pub(super) fn needs_retry(o: &Outcome) -> bool {
-    matches!(o, Outcome::Unanswered(_) | Outcome::Unstable)
+    matches!(o, Outcome::Unanswered(_) | Outcome::Unstable) || matches!(o, Outcome::Found(h) if !h.confirmed)
+}
+
+/// A hit that passed every check.
+pub(super) fn is_settled_hit(o: &Outcome) -> bool {
+    matches!(o, Outcome::Found(h) if h.confirmed)
 }
 
 /// How final an answer is: a later try replaces an earlier one only if it ranks higher.

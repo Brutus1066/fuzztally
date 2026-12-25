@@ -31,19 +31,19 @@ pub use types::{DriftEvents, Evidence, Hit, LiveHit, Options, Outcome, Progress,
 
 use crate::cause;
 use crate::cluster::{Cluster, Clusters};
-use crate::fingerprint::{Fingerprint, distance, title_of};
+use crate::fingerprint::{Fingerprint, Response, distance, title_of};
 use crate::insight;
 use crate::prepare::Plan;
 use crate::request::Request;
 use fetch::CHALLENGE_ADVICE;
 use futures_util::{StreamExt, stream};
 use gate::Gate;
-use probe::{ShapeKey, front, random_word, refs, strip_list, with_words, word_shape};
+use probe::{ShapeKey, front, is_number, only_the_word_differs, random_number, random_word, refs, strip_list, with_words, word_shape};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use types::{needs_retry, rank};
+use types::{is_settled_hit, needs_retry, rank};
 
 /// Lists with at most this many words (extensions, methods) keep their real word in
 /// calibration probes; longer lists are replaced by random words too.
@@ -145,23 +145,31 @@ impl Engine {
     fn shape_key(&self, idx: &[usize]) -> ShapeKey {
         let word = &self.plan.lists[self.probe_marker].words[idx[self.probe_marker]];
         let (ext, slash, _) = word_shape(word);
+        let number = is_number(&word[front(word).len()..]);
         let fixed = idx
             .iter()
             .enumerate()
             .map(|(i, &w)| (i != self.probe_marker && self.plan.lists[i].words.len() <= SMALL_LIST).then_some(w))
             .collect();
-        ShapeKey { front: String::new(), ext, slash, fixed }
+        ShapeKey { front: String::new(), ext, slash, number, fixed }
     }
 
     fn probe_words(&self, key: &ShapeKey, len: usize) -> Vec<String> {
         (0..self.plan.specs.len())
             .map(|i| {
-                if i == self.probe_marker {
-                    format!("{}{}", key.front, random_word(key.ext.as_deref(), key.slash, len))
+                // a site that decodes the word must get one it can decode
+                let encs = self.plan.encoders.get(i).map_or(&[][..], Vec::as_slice);
+                if i == self.probe_marker && !encs.is_empty() {
+                    crate::encode::apply_all(encs, &random_word(key.ext.as_deref(), key.slash, len))
+                } else if i == self.probe_marker {
+                    let make = if key.number { random_number } else { random_word };
+                    format!("{}{}", key.front, make(key.ext.as_deref(), key.slash, len))
                 } else if let Some(w) = key.fixed[i] {
                     self.plan.lists[i].words[w].clone()
                 } else {
-                    random_word(None, false, 10)
+                    let numbers = self.plan.lists[i].words.iter().all(|w| is_number(w));
+                    let make = if numbers { random_number } else { random_word };
+                    crate::encode::apply_all(encs, &make(None, false, 10))
                 }
             })
             .collect()
@@ -206,6 +214,25 @@ impl Engine {
         }
     }
 
+    /// A site that sends every address on to the same path elsewhere says nothing about
+    /// which of them exist: found and not found look alike.
+    fn note_moved(&self, url: &str, r: &Response) {
+        let Some(to) = r.location.as_deref().filter(|_| (300..400).contains(&r.status)) else { return };
+        let Ok(from) = reqwest::Url::parse(url) else { return };
+        let Ok(to) = from.join(to) else { return };
+        if from.path().trim_end_matches('/') != to.path().trim_end_matches('/') || self.plan.connect.is_some() {
+            return;
+        }
+        let (a, b) = (from.origin().ascii_serialization(), to.origin().ascii_serialization());
+        if a != b {
+            self.warn(format!(
+                "{a} sends addresses that do not exist on to {b}, as it would those that do, so they cannot be told apart; scan {b} instead"
+            ));
+        } else if from.path() != to.path() {
+            self.warn("the site adds or removes a / at the end of an address with a redirect, also when it does not exist, so pages that got one cannot be told from pages that are missing; scan again with --follow-redirects".into());
+        }
+    }
+
     /// Learns what "not found" looks like for each word shape, several shapes at a time. The
     /// replies are taken in the order of `keys`, so every run numbers the kinds alike.
     async fn calibrate(&self, keys: &[ShapeKey]) {
@@ -233,6 +260,7 @@ impl Engine {
             let Ok(r) = self.fetch_retry(&req).await else { break };
             self.calibration_answers.fetch_add(1, Ordering::Relaxed);
             self.note_marker_in_body(&r.body);
+            self.note_moved(&req.url, &r);
             out.push(Fingerprint::of(&r, &refs(&strip_list(&req, &words))));
         }
         out
@@ -253,7 +281,13 @@ impl Engine {
         match self.fetch_retry(&req).await {
             Ok(r) => {
                 let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
-                self.clusters.lock().unwrap().find_trusted(&fp).is_some()
+                let mut c = self.clusters.lock().unwrap();
+                let known = c.find_trusted(&fp);
+                if let Some(id) = known {
+                    // a small change in it (a banner, say) shows that the page varies
+                    c.list[id].absorb(&fp);
+                }
+                known.is_some()
             }
             Err(_) => false,
         }
@@ -311,45 +345,82 @@ impl Engine {
         retired
     }
 
-    /// When calibration learned several pages, one of them may have been a passing block page.
-    /// At the end of the scan, random words must still get each page that explains a word;
-    /// the words of a page that is gone are asked again.
-    async fn recheck_calibration(&self, results: &mut [WordResult]) {
-        let used: HashSet<usize> =
-            results.iter().filter_map(|r| if let Outcome::NotFound { cluster } = r.outcome { Some(cluster) } else { None }).collect();
-        let pages: Vec<(usize, (ShapeKey, usize))> = {
-            let shapes = self.cluster_shapes.lock().unwrap();
-            let c = self.clusters.lock().unwrap();
-            let learned = c.list.iter().filter(|cl| cl.active && cl.source == "calibration");
-            learned.filter_map(|cl| shapes.get(&cl.id).map(|s| (cl.id, s.clone()))).collect()
-        };
-        if pages.len() < 2 {
-            return;
-        }
-        for (id, (key, len)) in pages.into_iter().filter(|(id, _)| used.contains(id)) {
-            let (mut seen, mut answered) = (false, false);
-            for _ in 0..4 {
-                let words = self.probe_words(&key, len);
-                let req = self.build(&words);
+    /// The clusters among `ids` that random words of their shape no longer bring back. A site
+    /// can show several not-found pages in turn, so many random words have to miss it.
+    async fn gone(&self, ids: &std::collections::BTreeSet<usize>, tries: usize) -> Vec<usize> {
+        let mut gone = Vec::new();
+        for &id in ids {
+            let Some((key, len)) = self.cluster_shapes.lock().unwrap().get(&id).cloned() else { continue };
+            let mut other_answers = 0;
+            for _ in 0..tries {
                 if self.stopped() {
-                    return;
-                }
-                if let Ok(r) = self.fetch_retry(&req).await {
-                    answered = true;
-                    let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
-                    seen = self.clusters.lock().unwrap().list[id].matches(&fp);
-                }
-                if seen {
                     break;
                 }
-            }
-            if answered && !seen {
-                self.clusters.lock().unwrap().list[id].active = false;
-                for r in results.iter_mut().filter(|r| matches!(r.outcome, Outcome::NotFound { cluster } if cluster == id)) {
-                    r.outcome = Outcome::Unanswered(cause::CHANGED.into());
+                let words = self.probe_words(&key, len);
+                let req = self.build(&words);
+                let Ok(r) = self.fetch_retry(&req).await else { continue };
+                let fp = Fingerprint::of(&r, &refs(&strip_list(&req, &words)));
+                if self.clusters.lock().unwrap().list[id].matches(&fp) {
+                    other_answers = 0;
+                    break;
                 }
+                other_answers += 1;
+            }
+            if other_answers * 2 >= tries {
+                gone.push(id);
             }
         }
+        // a form that a varying page took once proves nothing by not coming back
+        let c = self.clusters.lock().unwrap();
+        let shown: Vec<&Cluster> = c.list.iter().filter(|c| c.active && !gone.contains(&c.id)).collect();
+        gone.iter().copied().filter(|&id| !shown.iter().any(|s| c.list[id].is_variant_of(s))).collect()
+    }
+
+    /// The pages learned before this batch must still be what a random word gets. If one is
+    /// gone, either it or the page shown in its place was a passing block page, and the two
+    /// cannot be told apart by looking. So wait: if the old page comes back, the other one was
+    /// passing; if it does not, the old one was. Pages that passed are retired, and their ids
+    /// returned. `None` if the scan was stopped before this was settled.
+    async fn verify_old_clusters(&self, results: &[WordResult], first_new: usize) -> Option<Vec<usize>> {
+        const TRIES: usize = 20;
+        let used: HashSet<usize> =
+            results.iter().filter_map(|r| if let Outcome::NotFound { cluster } = r.outcome { Some(cluster) } else { None }).collect();
+        let watched = |all: bool| {
+            let c = self.clusters.lock().unwrap();
+            let wanted = |c: &&Cluster| c.active && (all || c.id < first_new) && (used.contains(&c.id) || c.source == "calibration");
+            c.list.iter().filter(wanted).map(|c| c.id).collect::<std::collections::BTreeSet<usize>>()
+        };
+        let mut gone = self.gone(&watched(false), TRIES).await;
+        if gone.is_empty() {
+            return Some(gone);
+        }
+        let missing = gone.iter().copied().collect();
+        let deadline = Instant::now() + self.opts.recovery_wait;
+        let mut pause = Duration::from_millis(250);
+        let mut back = false;
+        while !back && Instant::now() < deadline && !self.stopped() {
+            tokio::time::sleep(pause).await;
+            back = self.gone(&missing, 1).await.len() < missing.len();
+            pause = (pause * 2).min(Duration::from_secs(2));
+        }
+        if self.stopped() {
+            return None;
+        }
+        if back {
+            gone = self.gone(&watched(true), TRIES).await;
+        }
+        if !gone.is_empty() {
+            self.warn(if back {
+                "another page took the place of the not-found page for a while (a block page?); the words that met it were asked again".into()
+            } else {
+                "a not-found page seen at the start is gone, and another one is shown now. If the first was a block page that has ended, all is well; if the second is a block page (see --explain), real pages are missing, so scan again later or slower".into()
+            });
+            let mut c = self.clusters.lock().unwrap();
+            for &id in &gone {
+                c.list[id].active = false;
+            }
+        }
+        Some(gone)
     }
 
     /// For a batch cut short, which gets no last checks. Words explained only by a page
@@ -385,22 +456,36 @@ impl Engine {
         self.clusters.lock().unwrap().find(fp)
     }
 
-    /// Asks once more for every hit of a finished batch. A hit stays only if the new
-    /// reply is the same page; if it is a known not-found page the word is not found; if
+    /// Like `find`, for a reply that is a not-found page beyond doubt.
+    fn explain(&self, fp: &Fingerprint) -> Option<usize> {
+        self.clusters.lock().unwrap().explain(fp)
+    }
+
+    /// Asks once more for every hit of a finished batch, next to another random word: on a
+    /// site whose not-found page varies, the first one may have drawn an unlikely form of it.
+    /// A hit stays only if the new reply is the same page; if it is a known not-found page the word is not found; if
     /// it differs, the word becomes unstable and is retried later. If the request
     /// itself fails, the hit stays but is marked as not fully confirmed.
     async fn reverify_hits(&self, results: &mut [WordResult]) {
-        let jobs: Vec<(usize, Request, Vec<String>)> = results
+        let jobs: Vec<(usize, usize, Request, Vec<String>)> = results
             .iter()
             .enumerate()
             .filter(|(_, r)| matches!(r.outcome, Outcome::Found(_)) && r.fingerprint.is_some())
-            .map(|(i, r)| (i, r.request.clone(), r.words.clone()))
+            .map(|(i, r)| (i, r.index, r.request.clone(), r.words.clone()))
             .collect();
-        let checks: Vec<(usize, Option<Fingerprint>)> = stream::iter(jobs)
-            .map(|(i, req, words)| async move {
-                let strip = strip_list(&req, &words);
-                let fp = self.fetch_retry(&req).await.ok().map(|r| Fingerprint::of(&r, &refs(&strip)));
-                (i, fp)
+        // the later reply, and the not-found page it turned out to be next to the random word
+        type Later = Option<(Fingerprint, Option<usize>)>;
+        let checks: Vec<(usize, Later)> = stream::iter(jobs)
+            .map(|(i, index, req, words)| async move {
+                let (_, _, probe) = self.probe_like(&self.plan.combos.get(index), &words);
+                let probe_request = self.build(&probe);
+                let (later, random) = tokio::join!(self.fetch_retry(&req), self.fetch_retry(&probe_request));
+                let later = later.ok().map(|later| {
+                    let fp = Fingerprint::of(&later, &refs(&strip_list(&req, &words)));
+                    let shown = random.ok().and_then(|r| self.shown_by_random(&later, &words, &r, &probe));
+                    (fp, shown)
+                });
+                (i, later)
             })
             .buffer_unordered(self.opts.concurrency.max(1))
             .collect()
@@ -413,9 +498,9 @@ impl Engine {
                         h.confirmed = false;
                     }
                 }
-                Some(fp) => {
+                Some((fp, shown)) => {
                     let withdrawn = |reason| Some(Withdrawal { reason, first: Evidence::of(&first), later: Some(Evidence::of(&fp)) });
-                    if let Some(cluster) = self.find(&fp) {
+                    if let Some(cluster) = self.explain(&fp).or(shown) {
                         results[i].outcome = Outcome::NotFound { cluster };
                         results[i].withdrawn = withdrawn("recheck_is_not_found");
                     } else if fp.status != first.status || distance(first.simhash, fp.simhash) > STABLE_DISTANCE {
@@ -425,6 +510,45 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// The word may also be ordinary text of the not-found page ("no page called X on this
+    /// site" for the word `site`), so that it was cut out in more places than usual. So the
+    /// reply `r` to the random word `probe` is read as if `words` had been sent. Returns the
+    /// not-found page if `first` is the same as that.
+    fn shown_by_random(&self, first: &Response, words: &[String], r: &Response, probe: &[String]) -> Option<usize> {
+        let strip = strip_list(&self.build(words), words);
+        let probe_strip = strip_list(&self.build(probe), probe);
+        let fp = Fingerprint::of(first, &refs(&strip));
+        let cluster = self.find(&Fingerprint::of(r, &refs(&probe_strip)))?;
+        let known = self.clusters.lock().unwrap().list[cluster].clone();
+        let shown = with_words(r, probe, words);
+        let mut as_shown = Cluster::new(cluster, &Fingerprint::of(&shown, &refs(&strip)), "confirmation", false);
+        as_shown.vary_like(&known);
+        if !as_shown.matches_within(&fp, known.is_fixed()) {
+            return None;
+        }
+        // nearly the same is not enough where the not-found page is always the same text,
+        // unless all that differs is the word, shown in some other way
+        let settled = !known.is_close_call(&fp)
+            || !as_shown.is_close_call(&fp)
+            || only_the_word_differs(
+                &Fingerprint::text(first, &refs(&strip)),
+                &Fingerprint::text(&shown, &refs(&strip)),
+                words.iter().chain(probe),
+            );
+        settled.then_some(cluster)
+    }
+
+    /// Random words of the shape of `words`, in the same place.
+    fn probe_like(&self, idx: &[usize], words: &[String]) -> (ShapeKey, usize, Vec<String>) {
+        let word = &words[self.probe_marker];
+        let front = front(word);
+        let (_, _, base_len) = word_shape(&word[front.len()..]);
+        let key = ShapeKey { front: front.to_string(), ..self.shape_key(idx) };
+        let len = base_len.max(10);
+        let probe = self.probe_words(&key, len);
+        (key, len, probe)
     }
 
     fn result(&self, index: usize, outcome: Outcome) -> WordResult {
@@ -454,44 +578,30 @@ impl Engine {
             Err(e) => return done(Outcome::Unanswered(e), None),
         };
         let fp = Fingerprint::of(&first, &refs(&strip));
-        if let Some(cluster) = self.find(&fp) {
+        if let Some(cluster) = self.explain(&fp) {
             return done(Outcome::NotFound { cluster }, Some(fp));
         }
 
         // Looks like a hit. Ask again, and ask for a random word of the same shape in the same
         // place: if the random word looks the same, it is a not-found page we had not learned
         // yet.
-        let word = &words[self.probe_marker];
-        let front = front(word);
-        let (_, _, base_len) = word_shape(&word[front.len()..]);
-        let key = ShapeKey { front: front.to_string(), ..self.shape_key(&idx) };
-        let probe_len = base_len.max(10);
-        let probe = self.probe_words(&key, probe_len);
+        let (key, probe_len, probe) = self.probe_like(&idx, &words);
         let probe_request = self.build(&probe);
         let probe_strip = strip_list(&probe_request, &probe);
         let (again, random) = tokio::join!(self.fetch_retry(&request), self.fetch_retry(&probe_request));
         if let Ok(r) = &random {
             let pfp = Fingerprint::of(r, &refs(&probe_strip));
-            if self.find(&pfp).is_none() {
+            if self.explain(&pfp).is_none() {
                 self.learn(&pfp, "confirmation", false, &key, probe_len);
             }
         }
-        if let Some(cluster) = self.find(&fp) {
+        if let Some(cluster) = self.explain(&fp) {
             return done(Outcome::NotFound { cluster }, Some(fp));
         }
-        // The word may also be ordinary text of the not-found page ("no page called X on
-        // this server", for the word `server`). Cutting the word out then cuts that text
-        // too, and the reply stops looking like the random word's. So the random word's
-        // reply is also compared with the word put where the random word was: if they
-        // match, this reply is the not-found page showing the word.
         if let Ok(r) = &random
-            && let Some(cluster) = self.find(&Fingerprint::of(r, &refs(&probe_strip)))
+            && let Some(cluster) = self.shown_by_random(&first, &words, r, &probe)
         {
-            let shown = Fingerprint::of(&with_words(r, &probe, &words), &refs(&strip));
-            let fixed = self.clusters.lock().unwrap().list[cluster].is_fixed();
-            if Cluster::new(cluster, &shown, "confirmation", false).matches_within(&fp, fixed) {
-                return done(Outcome::NotFound { cluster }, Some(fp));
-            }
+            return done(Outcome::NotFound { cluster }, Some(fp));
         }
 
         let mut facts = insight::read(&request.url, first.status, &first.content_type, &first.meta, &first.body);
@@ -526,7 +636,7 @@ impl Engine {
             Err(_) => done(Outcome::Found(hit(false)), Some(fp.clone())),
             Ok(r2) => {
                 let fp2 = Fingerprint::of(&r2, &refs(&strip));
-                if fp2.status != fp.status || distance(fp.simhash, fp2.simhash) > STABLE_DISTANCE || self.find(&fp2).is_some() {
+                if fp2.status != fp.status || distance(fp.simhash, fp2.simhash) > STABLE_DISTANCE || self.explain(&fp2).is_some() {
                     done(Outcome::Unstable, Some(fp.clone()))
                 } else {
                     // without the random word's answer, half of the proof is missing
@@ -607,17 +717,28 @@ async fn run_batches(engine: &Arc<Engine>, indices: &[usize]) -> Result<Vec<Word
                     break;
                 }
             }
-            let retired = engine.verify_new_clusters(first_new).await;
+            let mut retired = engine.verify_new_clusters(first_new).await;
+            let Some(passed) = engine.verify_old_clusters(&results, first_new).await else {
+                out.extend(batch.iter().map(|&n| engine.result(n, Outcome::Unanswered(cause::UNCHECKED.into()))));
+                break;
+            };
+            // earlier batches may have words that only this page explained: they are asked again
+            for r in &mut out {
+                if matches!(r.outcome, Outcome::NotFound { cluster } if passed.contains(&cluster)) {
+                    r.outcome = Outcome::Unanswered(cause::CHANGED.into());
+                }
+            }
+            retired.extend(passed);
             if !drifted && retired.is_empty() {
                 // Two requests that both landed inside a block window agree with each
                 // other, so every hit is asked once more now that the target looks normal.
                 engine.reverify_hits(&mut results).await;
                 if let Some(p) = &engine.opts.progress {
-                    let hits = results.iter().filter(|r| matches!(r.outcome, Outcome::Found(_))).count();
+                    let hits = results.iter().filter(|r| is_settled_hit(&r.outcome)).count();
                     p.hits.fetch_add(hits, Ordering::Relaxed);
                 }
                 if let Some(LiveHit(announce)) = &engine.opts.on_hit {
-                    for r in results.iter().filter(|r| matches!(r.outcome, Outcome::Found(_))) {
+                    for r in results.iter().filter(|r| is_settled_hit(&r.outcome)) {
                         announce(r);
                     }
                 }
@@ -669,9 +790,6 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
     };
 
     engine.retrying.store(true, Ordering::Relaxed);
-    if !engine.stopped() {
-        engine.recheck_calibration(&mut results).await;
-    }
     // Retry rounds for words that are not settled: no usable answer, or asked twice and
     // answered differently (a block page or a changing target in between).
     for round in 0..engine.opts.retries {
@@ -706,7 +824,7 @@ pub async fn scan(plan: Plan, opts: Options, indices: Option<Vec<usize>>) -> Res
     let clusters = engine.clusters.lock().unwrap().clone();
     for r in &mut results {
         if let (Outcome::Found(_), Some(fp)) = (&r.outcome, &r.fingerprint)
-            && let Some(cluster) = clusters.find_trusted(fp)
+            && let Some(cluster) = clusters.explain_trusted(fp)
         {
             r.withdrawn = Some(Withdrawal { reason: "later_learned_as_not_found", first: Evidence::of(fp), later: None });
             r.outcome = Outcome::NotFound { cluster };

@@ -12,6 +12,9 @@ pub(super) struct ShapeKey {
     pub(super) front: String,
     pub(super) ext: Option<String>,
     pub(super) slash: bool,
+    /// The word is a number. A site that takes only numbers refuses anything else, which
+    /// says nothing about the numbers it does not know.
+    pub(super) number: bool,
     /// For the other markers: the real word index when its list is small, else random.
     pub(super) fixed: Vec<Option<usize>>,
 }
@@ -27,16 +30,48 @@ pub(super) fn front(w: &str) -> &str {
 
 /// (extension, trailing slash, length of the base word)
 pub(super) fn word_shape(w: &str) -> (Option<String>, bool, usize) {
+    let w = &w[..w.find('?').unwrap_or(w.len())];
     let slash = w.ends_with('/');
     let core = w.trim_end_matches('/');
     let ext = core.rsplit_once('.').and_then(|(base, e)| {
-        (!base.is_empty() && (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| e.to_ascii_lowercase())
+        (!base.is_empty() && (1..=10).contains(&e.len()) && e.trim_end_matches('~').bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| e.to_string())
     });
     let base_len = match &ext {
         Some(e) => core.len() - e.len() - 1,
         None => core.len(),
     };
     (ext, slash, base_len)
+}
+
+/// True for `42`, `42/` and `42.json`.
+pub(super) fn is_number(w: &str) -> bool {
+    let base = w.get(..word_shape(w).2).unwrap_or("");
+    !base.is_empty() && base.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A number no site is likely to know, of 7 to 9 digits so that it fits where numbers are
+/// kept in 32 bits.
+pub(super) fn random_number(ext: Option<&str>, slash: bool, len: usize) -> String {
+    let digits = len.clamp(7, 9) as u32;
+    let n = fastrand::u32(10u32.pow(digits - 1)..10u32.pow(digits));
+    format!("{n}{}{}", ext.map_or(String::new(), |e| format!(".{e}")), if slash { "/" } else { "" })
+}
+
+/// True if two replies differ only in pieces of the `words` that were sent, which the page
+/// shows in a way that was not cut out.
+pub(super) fn only_the_word_differs<'a>(a: &str, b: &str, words: impl Iterator<Item = &'a String>) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let words: Vec<String> = words.map(|w| plain(w)).collect();
+    let mut count = std::collections::HashMap::<String, i64>::new();
+    for (text, step) in [(a, 1), (b, -1)] {
+        for t in text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+            *count.entry(plain(t)).or_default() += step;
+        }
+    }
+    // a word shown in another way is there on both sides; text that only one side has is not it
+    let (more, less) = (count.values().any(|n| *n > 0), count.values().any(|n| *n < 0));
+    more == less && count.iter().filter(|(_, n)| **n != 0).all(|(t, _)| t == "w" || words.iter().any(|w| w.contains(t.as_str())))
 }
 
 pub(super) fn random_word(ext: Option<&str>, slash: bool, len: usize) -> String {
@@ -181,7 +216,7 @@ mod tests {
         assert_eq!(word_shape("backup/"), (None, true, 6));
         assert_eq!(word_shape(".htaccess"), (None, false, 9));
         assert_eq!(word_shape("a.verylongext"), (None, false, 13));
-        assert_eq!(word_shape("Old.PHP"), (Some("php".into()), false, 3));
+        assert_eq!(word_shape("Old.PHP"), (Some("PHP".into()), false, 3));
     }
 
     #[test]

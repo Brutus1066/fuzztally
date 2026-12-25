@@ -24,6 +24,8 @@ pub struct Plan {
     /// Every target URL; the first is `template.url`. The others differ only in the part
     /// before the path (scheme, host and port).
     pub targets: Vec<String>,
+    /// What `--encode` does to the words of each list; empty for none.
+    pub encoders: Vec<Vec<Encoder>>,
     /// Set by `--vhost`.
     pub connect: Option<Connect>,
 }
@@ -347,6 +349,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
     check_modes(args, &specs, &template)?;
 
     let mut lists = load_lists(args, &mut specs, connect.is_some(), &mut warnings)?;
+    let encoders = encoders_for(args, &specs)?.into_iter().map(Option::unwrap_or_default).collect();
     let cleaned = clean_lists(&template.url, &specs, &mut lists, args.mode, args.raw_path);
     warnings.extend(cleaned.notes());
     if let Some(i) = lists.iter().position(|l| l.words.is_empty()) {
@@ -363,7 +366,7 @@ pub fn prepare(args: &Args) -> Result<Plan, Box<dyn std::error::Error>> {
     let combos = Combos::new(lens, args.mode);
     let total = combos.total().ok_or("too many combinations: the wordlists multiplied overflow; use fewer or shorter lists")?;
 
-    Ok(Plan { template, specs, lists, combos, total, warnings, targets, connect })
+    Ok(Plan { template, specs, lists, combos, total, warnings, targets, encoders, connect })
 }
 
 /// The URL with the marker as the first part of the host name, and where to connect.

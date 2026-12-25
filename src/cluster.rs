@@ -21,6 +21,9 @@ pub struct Cluster {
     pub hashes: Vec<u64>,
     /// How many replies it was learned from.
     pub seen: usize,
+    /// The different bodies seen, up to a few. One means the site sends exactly the same
+    /// not-found page every time.
+    pub digests: Vec<u64>,
     /// Where it was learned, for --explain: "calibration" or "confirmation".
     pub source: &'static str,
     /// Learned before the scan, or still produced by random words when checked later.
@@ -52,6 +55,7 @@ impl Cluster {
             lines: (fp.lines, fp.lines),
             hashes: vec![fp.simhash],
             seen: 1,
+            digests: vec![fp.digest],
             source,
             trusted,
             active: true,
@@ -99,6 +103,35 @@ impl Cluster {
             && self.nearest(fp.simhash) <= (self.spread() + 3).max(6)
     }
 
+    /// `fp` is close enough to match, but this not-found page has been the very same text
+    /// every time and `fp` is not that text. A shop's real page can differ from its
+    /// not-found page by one sentence under a large menu, so this has to be looked into.
+    /// A reply that says 404 or 410 itself needs no second look.
+    pub fn is_close_call(&self, fp: &Fingerprint) -> bool {
+        !matches!(fp.status, 404 | 410) && self.digests.len() == 1 && self.digests[0] != fp.digest
+    }
+
+    /// The two look like one page that varies (a random id in a link, a quote of the day), not
+    /// like one page that took the place of another.
+    pub fn is_variant_of(&self, other: &Cluster) -> bool {
+        let path = |r: &Option<String>| r.as_ref().map(|r| r.split('?').next().unwrap_or("").to_string());
+        let near = other.hashes.iter().any(|&h| self.nearest(h) <= MERGE_DISTANCE);
+        let same_size = self.len == other.len && self.words == other.words && self.lines == other.lines;
+        self.status == other.status
+            && self.content_type == other.content_type
+            && path(&self.redirect) == path(&other.redirect)
+            && ((self.title.is_some() && self.title == other.title) || near || same_size)
+    }
+
+    /// Gives this cluster, made from one reply, the variation that `other` has shown.
+    pub fn vary_like(&mut self, other: &Cluster) {
+        let span = |(lo, hi): (usize, usize), (a, b): (usize, usize)| (lo.saturating_sub(b - a), hi + (b - a));
+        self.len = span(self.len, other.len);
+        self.words = span(self.words, other.words);
+        self.lines = span(self.lines, other.lines);
+        self.hashes.extend(&other.hashes);
+    }
+
     /// Looser test used while learning from probes, which are all not-found by definition.
     pub fn can_absorb(&self, fp: &Fingerprint) -> bool {
         self.same_kind(fp) && self.nearest(fp.simhash) <= MERGE_DISTANCE
@@ -111,6 +144,9 @@ impl Cluster {
         self.lines = widen(self.lines, fp.lines);
         if !self.hashes.contains(&fp.simhash) && self.hashes.len() < 16 {
             self.hashes.push(fp.simhash);
+        }
+        if !self.digests.contains(&fp.digest) && self.digests.len() < 4 {
+            self.digests.push(fp.digest);
         }
     }
 }
@@ -126,6 +162,16 @@ impl Clusters {
         self.list.iter().find(|c| c.active && c.matches(fp)).map(|c| c.id)
     }
 
+    /// Like `find`, without close calls: the reply is a not-found page beyond doubt.
+    pub fn explain(&self, fp: &Fingerprint) -> Option<usize> {
+        self.list.iter().find(|c| c.active && c.matches(fp) && !c.is_close_call(fp)).map(|c| c.id)
+    }
+
+    /// Like `explain`, but only trusted clusters count.
+    pub fn explain_trusted(&self, fp: &Fingerprint) -> Option<usize> {
+        self.list.iter().find(|c| c.active && c.trusted && c.matches(fp) && !c.is_close_call(fp)).map(|c| c.id)
+    }
+
     /// Like `find`, but only trusted clusters count.
     pub fn find_trusted(&self, fp: &Fingerprint) -> Option<usize> {
         self.list.iter().find(|c| c.active && c.trusted && c.matches(fp)).map(|c| c.id)
@@ -134,7 +180,9 @@ impl Clusters {
     /// Adds a known not-found response: joins an active cluster or starts a new one.
     /// Returns its id and whether it is new.
     pub fn learn(&mut self, fp: &Fingerprint, source: &'static str, trusted: bool) -> (usize, bool) {
-        if let Some(c) = self.list.iter_mut().find(|c| c.active && c.can_absorb(fp)) {
+        let place = |test: &dyn Fn(&Cluster) -> bool| self.list.iter().position(|c| c.active && test(c));
+        let known = place(&|c| c.matches(fp)).or_else(|| place(&|c| c.can_absorb(fp)));
+        if let Some(c) = known.map(|i| &mut self.list[i]) {
             c.absorb(fp);
             return (c.id, false);
         }

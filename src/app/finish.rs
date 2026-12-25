@@ -40,9 +40,7 @@ fn params(scan: &Scan, totals: &mut Totals, list: &str) -> bool {
                     found += d.found.len();
                     asked += d.tried;
                     left += d.unanswered.len() + d.not_tried;
-                    if let Some(rec) =
-                        records.iter_mut().find(|r| r.method == "GET" && r.url.split(['?', '#']).next() == Some(d.url.as_str()))
-                    {
+                    if let Some(rec) = records.iter_mut().find(|r| r.method == "GET" && r.url.split('#').next() == Some(d.url.as_str())) {
                         rec.found_params = d.found.iter().map(|f| (f.name.clone(), f.how.clone())).collect();
                     }
                 }

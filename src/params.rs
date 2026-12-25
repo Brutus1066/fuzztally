@@ -194,6 +194,7 @@ struct Baseline {
     /// Replies to random names did not all look alike, so the shape of the page cannot be
     /// trusted: only a changed status, redirect or type, and names shown back, count.
     noisy: bool,
+    refuses: Refuses,
     statuses: BTreeSet<u16>,
     types: BTreeSet<String>,
     redirects: BTreeSet<Option<String>>,
@@ -233,10 +234,21 @@ const HELD_SOLOS: usize = 4;
 
 /// Learns the page with groups of up to `chunk` names; if the page will not answer those
 /// (a request that is too long, say) it tries again with shorter ones.
-async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<Baseline, String> {
+/// Also returns how many names a request may have, where the page refuses more.
+async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<(Baseline, Option<usize>), String> {
+    let mut limit = None;
     let mut size = cfg.chunk.min(30);
     loop {
         match learn_with(s, base, cfg, size).await {
+            Ok(b) if b.refuses != Refuses::Nothing && size > 1 => {
+                size = match (b.refuses, size) {
+                    (Refuses::EveryName, _) => 1,
+                    (_, 11..) => 10,
+                    (_, 4..) => 3,
+                    _ => 1,
+                };
+                limit = Some(size);
+            }
             Err(_) if size > 1 && s.stopped().is_none() => {
                 size = if size > 10 {
                     10
@@ -246,9 +258,20 @@ async fn learn<S: Sender>(s: &S, base: &str, cfg: &Config) -> Result<Baseline, S
                     1
                 };
             }
-            other => return other,
+            other => return other.map(|b| (b, limit)),
         }
     }
+}
+
+/// What the page does with names it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refuses {
+    Nothing,
+    /// One name is fine, many in one request are answered differently: too many
+    /// parameters, or too long an address.
+    ManyNames,
+    /// Every unknown name is an error, so a group always is, whatever is in it.
+    EveryName,
 }
 
 async fn learn_with<S: Sender>(s: &S, base: &str, cfg: &Config, size: usize) -> Result<Baseline, String> {
@@ -282,7 +305,26 @@ async fn learn_with<S: Sender>(s: &S, base: &str, cfg: &Config, size: usize) -> 
     let fingerprints = |replies: &[(Vec<(String, String)>, Response)]| -> Vec<Fingerprint> {
         replies.iter().map(|(pairs, r)| Fingerprint::of(r, &strip_words(pairs, echoes))).collect()
     };
-    let (model_fps, held_fps) = (fingerprints(&model_replies), fingerprints(&held_replies));
+    let (mut model_fps, held_fps) = (fingerprints(&model_replies), fingerprints(&held_replies));
+    // the one kind of answer (status, redirect) that requests with this many names got
+    let kind = |many: bool| {
+        let mut all = model_replies.iter().zip(&model_fps).filter(|((p, _), _)| if many { p.len() > 1 } else { p.len() == 1 });
+        let first = all.next().map(|(_, f)| (f.status, f.redirect.clone()))?;
+        all.all(|(_, f)| (f.status, &f.redirect) == (first.0, &first.1)).then_some(first)
+    };
+    let plain = model_replies.iter().zip(&model_fps).find(|((p, _), _)| p.is_empty()).map(|(_, f)| f.status);
+    let refuses = match (kind(false), kind(true), plain) {
+        (Some((one, _)), _, Some(plain)) if one != plain && one >= 400 => Refuses::EveryName,
+        (Some(one), Some(many), _) if one != many => Refuses::ManyNames,
+        // near the limit, only the longer groups are refused
+        (Some((one, _)), ..) if model_replies.iter().any(|(p, r)| p.len() > 1 && r.status >= 400 && r.status != one) => Refuses::ManyNames,
+        _ => Refuses::Nothing,
+    };
+    if refuses == Refuses::EveryName {
+        // the page without names is not what an unknown name gets: a name that brings it
+        // back is one the page knows
+        model_fps.retain(|f| Some(f.status) != plain);
+    }
     let mut clusters = Clusters::default();
     for fp in &model_fps {
         clusters.learn(fp, "baseline", true);
@@ -315,6 +357,7 @@ async fn learn_with<S: Sender>(s: &S, base: &str, cfg: &Config, size: usize) -> 
         exact,
         echoes,
         noisy,
+        refuses,
     })
 }
 
@@ -638,7 +681,7 @@ async fn echo_limit<S: Sender>(s: &S, base: &str, cfg: &Config) -> Option<usize>
 /// Finds which of `names` the page at `base` reacts to.
 pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Config) -> Discovery {
     let mut d = Discovery { url: base.to_string(), tried: names.len(), ..Discovery::default() };
-    let b = match learn(s, base, cfg).await {
+    let (b, limit) = match learn(s, base, cfg).await {
         Ok(b) => b,
         Err(e) => {
             d.not_tried = names.len();
@@ -655,6 +698,14 @@ pub async fn discover<S: Sender>(s: &S, base: &str, names: &[String], cfg: &Conf
         );
     }
     let mut cfg = cfg.clone();
+    if let Some(limit) = limit.filter(|l| *l < cfg.chunk) {
+        d.notes.push(if b.refuses == Refuses::EveryName {
+            "the page refuses names it does not know, so each name is asked in a request of its own".into()
+        } else {
+            format!("the page answers a request with many names in another way, so names are asked {limit} at a time")
+        });
+        cfg.chunk = limit;
+    }
     if b.echoes
         && let Some(limit) = echo_limit(s, base, &cfg).await
     {
@@ -699,7 +750,8 @@ pub struct Endpoint {
 }
 
 /// The pages worth looking at: hits fetched with GET that answered 200 to 399, once per
-/// address (the query string is not part of it). Each gets the names the page itself
+/// address (whatever its query string, which is kept: the page may not be there without
+/// it). Each gets the names the page itself
 /// shows (links, forms) first, then `list`, without the names its address already has.
 /// Returns the pages, and how many more there were than `max`.
 pub fn endpoints(records: &[crate::output::Record], list: &str, max: usize) -> (Vec<Endpoint>, usize) {
@@ -721,7 +773,7 @@ pub fn endpoints(records: &[crate::output::Record], list: &str, max: usize) -> (
         let mut own: Vec<String> = r.params.clone();
         own.extend(r.forms.iter().flat_map(|f| f.inputs.iter().cloned()));
         let skip = query_names(&r.url);
-        out.push(Endpoint { url: base, names: names_from(list, &own, &skip) });
+        out.push(Endpoint { url: r.url.split('#').next().unwrap_or(&r.url).to_string(), names: names_from(list, &own, &skip) });
     }
     (out, over)
 }

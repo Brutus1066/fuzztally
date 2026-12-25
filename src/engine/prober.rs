@@ -28,6 +28,7 @@ impl Prober {
             total: 0,
             warnings: vec![],
             targets: vec![],
+            encoders: vec![],
             connect: None,
         };
         let engine = Arc::new(Engine::new(plan, opts)?);

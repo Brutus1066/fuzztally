@@ -3,7 +3,8 @@
 //! Removed or replaced, in this order:
 //! 1. the words that were put into the request (raw, URL-encoded, HTML-escaped);
 //! 2. UUIDs;
-//! 3. long tokens that mix letters and digits (CSRF values, base64, session ids);
+//! 3. long tokens that mix letters and digits, or change case again and again (CSRF values,
+//!    base64, session ids);
 //! 4. hex runs of 8+ characters that contain a digit (request ids);
 //! 5. every run of digits (timestamps, dates, counters) becomes `0`.
 
@@ -33,6 +34,12 @@ fn has_alpha(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
+/// Three or more capitals right behind a small letter, as in `kQzRtLmvWpHs`: by chance, a
+/// random token has no digit in it now and then.
+fn changes_case(s: &str) -> bool {
+    s.as_bytes().windows(2).filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()).count() >= 3
+}
+
 pub fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -49,20 +56,47 @@ pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// As a value in a query string: `/` is encoded too (`next=%2Fadmin`).
-fn encode_all(s: &str) -> String {
-    url_encode(s).replace('/', "%2F")
+/// `%XX` escapes read back; `None` if there are none, or the result is not text.
+fn url_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16)).map(|d| d as u8);
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push(hi << 4 | lo);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok().filter(|d| d != s)
 }
 
-/// The same with the hex digits in lower case (`%2fadmin`), as ASP.NET writes them.
-fn lower_hex(encoded: &str) -> String {
-    let mut out = String::with_capacity(encoded.len());
-    let mut hex = 0;
-    for c in encoded.chars() {
-        out.push(if hex > 0 { c.to_ascii_lowercase() } else { c });
-        hex = if c == '%' { 2 } else { hex.max(1) - 1 };
+/// The ways a page may show a word that was sent: as it is, decoded, escaped, as a value in
+/// another address (`?next=%2Fadmin`), or with spaces for its dashes and dots. ASCII letters
+/// are compared without regard to case, so only other letters need their cases listed.
+fn shown_as(w: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    for w in [Some(w.to_string()), url_decode(w)].into_iter().flatten() {
+        let mut cases = vec![w.clone()];
+        if !w.is_ascii() {
+            cases.extend([w.to_lowercase(), w.to_uppercase(), capital(&w)]);
+        }
+        for w in cases {
+            let value = url_encode(&w).replace('/', "%2F");
+            v.extend([url_encode(&w), value.replace("%20", "+"), value, html_escape(&w), w]);
+        }
+        let spaced = w.replace(['-', '_', '.', '/', '+'], " ");
+        let spaced = spaced.trim();
+        if spaced.contains(' ') && !w.contains("://") {
+            v.push(spaced.to_string());
+        }
     }
-    out
+    v
 }
 
 fn capital(s: &str) -> String {
@@ -85,17 +119,22 @@ fn touches(text: &str) -> bool {
 /// Replaces `form` with the placeholder, but only where it stands alone: an edge of `form`
 /// that is a letter or digit must not touch another letter or digit. So "js" is removed
 /// from "/api/js" but not from "jsonp", and "a" is not removed from inside "page".
-fn replace_bounded(s: &str, form: &str) -> String {
+/// Capitals do not matter: sites show a word in small letters, in capitals or as a title.
+/// The names of HTML tags stay: `HEAD` is not shown by `<head>`.
+/// `low` is `s` and `form` the text to find, both with ASCII letters in lower case, which
+/// keeps every character in its place.
+fn replace_bounded(s: &str, low: &str, form: &str) -> String {
     let first_w = form.chars().next().is_some_and(is_word_char);
     let last_w = form.chars().last().is_some_and(is_word_char);
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
-    while let Some(pos) = s[i..].find(form) {
+    while let Some(pos) = low[i..].find(form) {
         let start = i + pos;
         let end = start + form.len();
         let before_ok = !first_w || !touches(&s[..start]);
         let after_ok = !last_w || !s[end..].chars().next().is_some_and(is_word_char);
-        if before_ok && after_ok {
+        let tag = s[..start].ends_with('<') || s[..start].ends_with("</");
+        if before_ok && after_ok && !tag {
             out.push_str(&s[i..start]);
             out.push_str(WORD);
             i = end;
@@ -156,34 +195,26 @@ pub fn normalize(text: &str, strip: &[&str]) -> String {
         if w.is_empty() {
             continue;
         }
-        // pages also show the word in capitals, in lower case or with a capital first letter
-        for w in [w.to_string(), w.to_lowercase(), w.to_uppercase(), capital(w)] {
-            let (path, all) = (url_encode(&w), encode_all(&w));
-            for f in [
-                lower_hex(&path),
-                lower_hex(&all),
-                all.replace("%20", "+"),
-                lower_hex(&all).replace("%20", "+"),
-                path,
-                all,
-                html_escape(&w),
-                w,
-            ] {
-                if !forms.contains(&f) {
-                    forms.push(f);
-                }
+        for f in shown_as(w) {
+            let f = f.to_ascii_lowercase();
+            if !forms.contains(&f) {
+                forms.push(f);
             }
         }
     }
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     let mut s = text.to_string();
+    let mut low = s.to_ascii_lowercase();
     for f in &forms {
-        s = replace_bounded(&s, f);
+        if low.contains(f.as_str()) {
+            s = replace_bounded(&s, &low, f);
+            low = s.to_ascii_lowercase();
+        }
     }
     let s = UUID.replace_all(&s, "\u{0}u");
     let s = TOKEN.replace_all(&s, |c: &regex::Captures| {
         let m = &c[0];
-        if has_digit(m) && has_alpha(m) { "\u{0}t".to_string() } else { m.to_string() }
+        if (has_digit(m) && has_alpha(m)) || changes_case(m) { "\u{0}t".to_string() } else { m.to_string() }
     });
     let s = HEX.replace_all(&s, |c: &regex::Captures| {
         let m = &c[0];
@@ -195,6 +226,20 @@ pub fn normalize(text: &str, strip: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_names_of_tags_are_not_the_word() {
+        let page = "<head><title>Head</title></head>";
+        assert_eq!(normalize(page, &["HEAD"]), "<head><title>\u{0}w</title></head>");
+    }
+
+    #[test]
+    fn a_token_without_a_digit_is_still_a_token() {
+        let next = |state: &str| normalize(&format!("/auth?rd=x&state={state}"), &[]);
+        assert_eq!(next("kQzRtLmvWpHsaYbTcNde"), next("k3zRtLmvWpHsaYbTcNd9"));
+        assert_eq!(normalize("internationalization-settings", &[]), "internationalization-settings");
+        assert_eq!(normalize("ApplicationSettings", &[]), "ApplicationSettings");
+    }
 
     #[test]
     fn removes_reflected_word_in_all_forms() {

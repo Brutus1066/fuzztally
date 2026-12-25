@@ -7,10 +7,15 @@ A review of the whole program, by reading, by broken and hostile input, and by s
 Pages missed, or found that are not there:
 
 - Page titles are shown as the page has them. Before, the word that was tried came out garbled and every number as 0 (`phpMyAdmin 0.0.0`), and title filters did not match. `--compare` still leaves numbers and the word out, also against reports of 1.0.0. JSON has the form used for comparing as `title_pattern` when it differs.
-- Sites that show the word percent-encoded (`/login?next=%2Fadmin`), in capitals, in lower case, without its extension or without the last slash stopped the scan with "not-found page changed", or gave false hits.
-- A block page that was up while the scan learned the not-found pages, and then passed, could hide real pages without a word.
-- A small page of its own inside a large shared layout was taken for the not-found page.
-- Extensions of 6 to 10 letters (`web.config`, `db.sqlite`) that a server refuses for every name were reported as found.
+- Sites that show the word percent-encoded (`/login?next=%2Fadmin`), in capitals, in lower case, with spaces for dashes, without its extension or without the last slash stopped the scan with "not-found page changed", or gave false hits.
+- On sites that answer 200 for everything with one title and a large menu, real pages could all be missed without a word. Where the not-found page is always the same text, any other text is now looked into.
+- A block page that was up while the scan learned the not-found pages could hide real pages without a word, whether it ended before the scan or during it. If it never ends, the scan says that the not-found page changed.
+- Extensions of 6 to 10 letters (`web.config`, `db.sqlite`), extensions in capitals and words with a query (`index.php?id=1`) that a server refuses for every name were reported as found.
+- Lists of numbers were compared with random letters, and `--encode` words with random words that were not encoded, so a site that refuses those reported every word as found.
+- Replies that came compressed without being asked for, or with `-H "Accept-Encoding: gzip"`, were compared as raw bytes, which hid every page. gzip and deflate are now unpacked; another compression leaves the words unfinished and says why.
+- `--params` found nothing on pages that refuse many names at once, long addresses or unknown names, and dropped the query of a page such as `/item?id=5`. It now asks in smaller groups, or one by one, and says so.
+- A hit whose comparison got no reply in a bad moment of the site stayed in the list. It is now asked again. Every hit is now compared with a second random word, which removes most wrong hits on sites whose not-found page varies at random.
+- A site that only sends every address on to `https`, or adds a `/`, gave an empty result without a hint. The scan now names what to do.
 - One very long word, or one kind of name the server never answers, could leave a whole batch unfinished or stop the scan, and every resume with it.
 - `--recursion`, `--backups` and `--leftovers` skipped folders behind a relative or percent-encoded redirect.
 - `--mode pitchfork` removed repeated words from each list on its own, which paired all later words wrongly.
